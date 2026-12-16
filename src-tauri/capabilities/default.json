@@ -1,6 +1,10 @@
 {
   "identifier": "default",
-  "description": "主窗口：核心默认权限 + 打印",
+  "description": "主窗口：核心默认权限 + 打印 + 改标题",
   "windows": ["main"],
-  "permissions": ["core:default", "core:webview:allow-print"]
+  "permissions": [
+    "core:default",
+    "core:webview:allow-print",
+    "core:window:allow-set-title"
+  ]
 }

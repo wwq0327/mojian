@@ -2,9 +2,146 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>墨见</title>
+    <link rel="stylesheet" href="github-markdown.css" />
+    <style>
+      /* 页面骨架与打印净化；正文样式全部交给 github-markdown.css */
+      :root {
+        color-scheme: light;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
+          "Noto Sans CJK SC", Helvetica, Arial, sans-serif;
+      }
+
+      #bar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 16px;
+        background: #f6f8fa;
+        border-bottom: 1px solid #d0d7de;
+        font-size: 13px;
+        color: #57606a;
+      }
+      #name {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #print {
+        padding: 4px 12px;
+        font: inherit;
+        color: #24292f;
+        background: #ffffff;
+        border: 1px solid #d0d7de;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      #print:hover {
+        background: #f3f4f6;
+      }
+
+      main {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 32px 24px 64px;
+      }
+      #hint,
+      #err {
+        margin: 0 0 16px;
+        padding: 12px 16px;
+        border-radius: 6px;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      #hint {
+        color: #57606a;
+        background: #f6f8fa;
+        border: 1px dashed #d0d7de;
+      }
+      #err {
+        color: #cf222e;
+        background: #ffebe9;
+        border: 1px solid #ff818266;
+      }
+      #hint code {
+        padding: 1px 6px;
+        background: #ffffff;
+        border: 1px solid #d0d7de;
+        border-radius: 4px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      body.dragging main {
+        outline: 2px dashed #0969da;
+        outline-offset: -12px;
+      }
+
+      @page {
+        margin: 16mm;
+      }
+      @media print {
+        #bar,
+        #hint,
+        #err {
+          display: none !important;
+        }
+        html,
+        body {
+          background: #ffffff;
+        }
+        main {
+          max-width: none;
+          margin: 0;
+          padding: 0;
+        }
+        .markdown-body {
+          max-width: none;
+        }
+        table,
+        pre,
+        blockquote,
+        img,
+        figure {
+          break-inside: avoid;
+        }
+        h1,
+        h2,
+        h3,
+        h4 {
+          break-after: avoid;
+        }
+        a {
+          color: inherit;
+          text-decoration: none;
+        }
+      }
+    </style>
   </head>
   <body>
-    <article id="body" class="markdown-body"></article>
+    <header id="bar">
+      <span id="name">墨见</span>
+      <button id="print" type="button" title="Ctrl+P">打印</button>
+    </header>
+    <main>
+      <p id="err" hidden></p>
+      <p id="hint" hidden>
+        把 .md 文件拖进这个窗口，或者在终端运行 <code>mojian 文件.md</code>
+      </p>
+      <article id="body" class="markdown-body"></article>
+    </main>
+    <script src="app.js"></script>
   </body>
 </html>

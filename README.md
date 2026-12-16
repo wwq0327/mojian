@@ -1,0 +1,98 @@
+# 墨见（mojian）
+
+Ubuntu 上的便携极简 Markdown 预览器。只做两件事：**预览**和**打印**。GitHub 风格，界面上不出现源码。
+
+- 单个可执行文件，前端资源内嵌，拷到 `~/.local/bin` 就能用
+- 命令行打开：`mojian 文件.md`；也可以把 `.md` 拖进窗口
+- 打印：工具栏按钮或 `Ctrl+P`，走系统打印对话框
+
+## 依赖
+
+只在 Ubuntu 26.04（GNOME / Wayland）上验证过，不做跨平台适配。
+
+```bash
+sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev build-essential pkg-config libssl-dev
+```
+
+Rust 1.90 及以上（Tauri 2.12 起的最低要求），以及 Tauri CLI：
+
+```bash
+cargo install tauri-cli --version "^2"
+```
+
+## 构建
+
+```bash
+cd src-tauri
+cargo tauri build --no-bundle
+```
+
+产物是 `src-tauri/target/release/mojian`，单个文件。装到用户目录：
+
+```bash
+cp src-tauri/target/release/mojian ~/.local/bin/
+```
+
+不生成 deb / AppImage / 桌面图标，卸载就是删掉这个文件。
+
+## 用法
+
+```bash
+mojian 文档.md          # 打开并预览
+mojian                  # 空窗口，把 .md 拖进来
+```
+
+打印：`Ctrl+P` 或点右上角"打印"。打印输出会隐藏工具栏、背景纯白、表格与代码块不跨页断开。
+
+## 渲染口径
+
+- GFM 扩展：表格、删除线、任务列表、自动链接、脚注
+- 不生成标题锚点
+- **原始 HTML 整段丢弃**（comrak 默认行为）。`<script>`、`<iframe>` 不会执行；`<br>`、内联 `<img>` 这类写法也不会显示，需要改用 Markdown 语法
+- 危险链接（`javascript:` 等）被过滤
+- **本地图片可显示**：相对路径和根路径会按 Markdown 文件所在目录改写成 `file://` 绝对地址，路径里的空格和中文会做百分号编码
+- 链接可以显示但不可点击（点击不会把窗口导航走）
+- 单个文件上限 16 MiB，超限给页面内提示
+
+## 已知限制
+
+- 不做编辑、不显示源码、不做目录树、不做主题切换（固定 GitHub 浅色）
+- 文件改动后不会自动刷新，需要重新打开
+- 不打包字体，中文回落系统字体（Noto Sans CJK），观感与 GitHub 网页略有差异
+- 窗口里点链接没反应
+
+## 开发
+
+```bash
+cd src-tauri
+cargo test                      # 16 项单元测试
+cargo tauri dev                 # 开发模式
+python3 scripts/make_icon.py    # 重新生成图标（纯标准库）
+```
+
+## 目录
+
+```
+mojian/
+├── docs/开发方案.md            # 开发方案与实施记录
+├── examples/demo.md            # 渲染效果示例
+├── scripts/make_icon.py        # 图标生成脚本
+├── ui/                         # 前端，纯静态，无构建步骤
+│   ├── index.html
+│   ├── app.js
+│   └── github-markdown.css     # vendored，MIT
+└── src-tauri/
+    ├── tauri.conf.json
+    ├── capabilities/default.json
+    └── src/
+        ├── main.rs             # 解析命令行参数
+        ├── lib.rs              # Tauri 启动与状态
+        ├── render.rs           # markdown → HTML
+        ├── doc.rs              # 读文件、组装文档
+        └── commands.rs         # 前端可调用的命令
+```
+
+## 第三方代码
+
+`ui/github-markdown.css` 来自 [github-markdown-css](https://github.com/sindresorhus/github-markdown-css)，MIT 许可，许可文本见 `ui/LICENSE-github-markdown-css`。
