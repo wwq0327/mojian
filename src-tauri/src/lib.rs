@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 mod commands;
 mod doc;
@@ -11,9 +12,19 @@ mod state;
 /// 启动时从命令行拿到的文档路径。
 pub struct InitialPath(pub Mutex<Option<PathBuf>>);
 
+/// 窗口内容区的最小尺寸，与创建窗口时的 min_inner_size 保持一致。
+const MIN_CONTENT: (f64, f64) = (480.0, 320.0);
+
 /// 运行期间累积的窗口状态，关闭时落盘。
 #[derive(Default)]
-struct LiveWindowState(Mutex<state::WindowState>);
+struct LiveWindowState(Mutex<Live>);
+
+#[derive(Default)]
+struct Live {
+    state: state::WindowState,
+    /// 装饰差值：读回来的窗口尺寸比请求值大多少（标题栏与阴影）。
+    delta: (f64, f64),
+}
 
 pub fn run(initial: Option<PathBuf>) {
     tauri::Builder::default()
@@ -21,32 +32,46 @@ pub fn run(initial: Option<PathBuf>) {
         .manage(LiveWindowState::default())
         .setup(|app| {
             let handle = app.handle().clone();
+            let saved = state::load();
+
+            // 关键：设置尺寸用的是内容区口径，读回来的尺寸含标题栏与阴影，两者差一圈。
+            // 所以请求值要先减掉上次量到的差值，否则窗口每开一次就大一圈。
+            let (requested, target, position, maximized) = match saved {
+                Some(saved) => {
+                    let target = clamp_to_screen(&handle, saved.width, saved.height);
+                    let requested = (
+                        (target.0 - saved.delta_width).max(MIN_CONTENT.0),
+                        (target.1 - saved.delta_height).max(MIN_CONTENT.1),
+                    );
+                    let position = (!saved.maximized
+                        && position_is_on_screen(&handle, saved.x, saved.y))
+                    .then_some((saved.x, saved.y));
+                    (requested, Some(target), position, saved.maximized)
+                }
+                None => ((1000.0, 800.0), Some((1000.0, 800.0)), None, false),
+            };
+
             let mut builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title("墨见")
-                    .min_inner_size(480.0, 320.0);
+                    .min_inner_size(MIN_CONTENT.0, MIN_CONTENT.1)
+                    .inner_size(requested.0, requested.1);
+            if maximized {
+                builder = builder.maximized(true);
+            } else if let Some((x, y)) = position {
+                builder = builder.position(x, y);
+            }
+            builder.build()?;
 
-            match state::load() {
-                Some(saved) => {
-                    // 尺寸与位置都必须和保存时用同一种口径：
-                    // 内容区尺寸配 inner_size，窗口外框位置配 position。
-                    let (width, height) = clamp_to_screen(&handle, saved.width, saved.height);
-                    builder = builder.inner_size(width, height);
-                    if saved.maximized {
-                        builder = builder.maximized(true);
-                    } else if position_is_on_screen(&handle, saved.x, saved.y) {
-                        builder = builder.position(saved.x, saved.y);
-                    }
-                    if let Ok(mut live) = app.state::<LiveWindowState>().0.lock() {
-                        *live = saved;
-                    }
-                }
-                None => {
-                    builder = builder.inner_size(1000.0, 800.0);
+            if let Some(saved) = saved {
+                if let Ok(mut live) = app.state::<LiveWindowState>().0.lock() {
+                    *live = Live {
+                        state: saved,
+                        delta: (saved.delta_width, saved.delta_height),
+                    };
                 }
             }
-
-            builder.build()?;
+            align_size(&handle, requested, target);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -59,8 +84,8 @@ pub fn run(initial: Option<PathBuf>) {
                         (window.scale_factor(), window.inner_size(), live.0.lock())
                     {
                         let size = inner.to_logical::<f64>(scale);
-                        guard.width = size.width;
-                        guard.height = size.height;
+                        guard.state.width = size.width;
+                        guard.state.height = size.height;
                     }
                 }
                 WindowEvent::Moved(_) if !maximized => {
@@ -68,15 +93,15 @@ pub fn run(initial: Option<PathBuf>) {
                         (window.scale_factor(), window.outer_position(), live.0.lock())
                     {
                         let position = position.to_logical::<f64>(scale);
-                        guard.x = position.x;
-                        guard.y = position.y;
+                        guard.state.x = position.x;
+                        guard.state.y = position.y;
                     }
                 }
                 WindowEvent::CloseRequested { .. } => {
                     let snapshot = live.0.lock().ok().map(|mut guard| {
-                        guard.maximized = maximized;
+                        guard.state.maximized = maximized;
                         if !maximized {
-                            // 关闭前再查一次接口，拿到最终尺寸，不依赖事件里的口径
+                            // 关闭前再查一次，拿到最终尺寸，不依赖事件里携带的值
                             if let (Ok(scale), Ok(inner), Ok(position)) = (
                                 window.scale_factor(),
                                 window.inner_size(),
@@ -84,13 +109,16 @@ pub fn run(initial: Option<PathBuf>) {
                             ) {
                                 let size = inner.to_logical::<f64>(scale);
                                 let position = position.to_logical::<f64>(scale);
-                                guard.width = size.width;
-                                guard.height = size.height;
-                                guard.x = position.x;
-                                guard.y = position.y;
+                                guard.state.width = size.width;
+                                guard.state.height = size.height;
+                                guard.state.x = position.x;
+                                guard.state.y = position.y;
                             }
                         }
-                        *guard
+                        let mut snapshot = guard.state;
+                        snapshot.delta_width = guard.delta.0;
+                        snapshot.delta_height = guard.delta.1;
+                        snapshot
                     });
                     if let Some(snapshot) = snapshot.filter(|s| s.is_sane()) {
                         let _ = state::save(&snapshot);
@@ -114,6 +142,54 @@ pub fn run(initial: Option<PathBuf>) {
         ])
         .run(tauri::generate_context!())
         .expect("error while running mojian");
+}
+
+/// 窗口映射后量一次装饰差值，并把实际尺寸对齐到目标（读回来的口径）。
+///
+/// 设置接口按内容区算、读回来含装饰，两者差值随标题栏和主题变化，不能写死，
+/// 所以每次启动都实测；量到的差值会随窗口状态一起保存，下次启动直接算准。
+fn align_size(app: &AppHandle, requested: (f64, f64), target: Option<(f64, f64)>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        let live = app.state::<LiveWindowState>();
+        let mut requested = requested;
+        // 没有目标时只量差值，量三次等装饰尺寸稳定下来
+        let rounds = if target.is_some() { 12 } else { 3 };
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(60));
+            if window.is_maximized().unwrap_or(false) {
+                break;
+            }
+            let (Ok(scale), Ok(size)) = (window.scale_factor(), window.inner_size()) else {
+                break;
+            };
+            let actual = size.to_logical::<f64>(scale);
+            let delta = (actual.width - requested.0, actual.height - requested.1);
+            if let Ok(mut guard) = live.0.lock() {
+                guard.delta = delta;
+            }
+            let Some(target) = target else {
+                continue;
+            };
+            if (actual.width - target.0).abs() <= 1.0 && (actual.height - target.1).abs() <= 1.0 {
+                break;
+            }
+            let next = (
+                (target.0 - delta.0).max(MIN_CONTENT.0),
+                (target.1 - delta.1).max(MIN_CONTENT.1),
+            );
+            if (next.0 - requested.0).abs() < 0.5 && (next.1 - requested.1).abs() < 0.5 {
+                break;
+            }
+            if window.set_size(LogicalSize::new(next.0, next.1)).is_err() {
+                break;
+            }
+            requested = next;
+        }
+    });
 }
 
 /// 上次的位置是否还落在某块屏幕上；不在就放弃恢复位置，免得窗口开到看不见的地方。

@@ -14,17 +14,25 @@ use serde::{Deserialize, Serialize};
 const MIN_SIZE: f64 = 200.0;
 const MAX_SIZE: f64 = 20_000.0;
 const MAX_COORD: f64 = 100_000.0;
+/// 装饰差值（标题栏与阴影）的合理范围。
+const MAX_DELTA: f64 = 500.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
-    /// 逻辑宽度
+    /// 逻辑宽度（读回来的窗口尺寸，含标题栏与阴影）
     pub width: f64,
-    /// 逻辑高度
+    /// 逻辑高度（同上）
     pub height: f64,
     /// 窗口左上角的逻辑坐标
     pub x: f64,
     pub y: f64,
     pub maximized: bool,
+    /// 装饰差值：设置尺寸时会被自动加上的标题栏与阴影。
+    /// 实测得到，下次启动据此直接算准，否则窗口每开一次就大一圈。
+    #[serde(default)]
+    pub delta_width: f64,
+    #[serde(default)]
+    pub delta_height: f64,
 }
 
 impl Default for WindowState {
@@ -35,6 +43,8 @@ impl Default for WindowState {
             x: 0.0,
             y: 0.0,
             maximized: false,
+            delta_width: 0.0,
+            delta_height: 0.0,
         }
     }
 }
@@ -46,6 +56,8 @@ impl WindowState {
             && (MIN_SIZE..=MAX_SIZE).contains(&self.height)
             && self.x.abs() <= MAX_COORD
             && self.y.abs() <= MAX_COORD
+            && self.delta_width.abs() <= MAX_DELTA
+            && self.delta_height.abs() <= MAX_DELTA
     }
 }
 
@@ -103,10 +115,35 @@ mod tests {
             x: 120.0,
             y: 80.0,
             maximized: false,
+            delta_width: 52.0,
+            delta_height: 89.0,
         };
         let text = serde_json::to_string(&state).unwrap();
         let back: WindowState = serde_json::from_str(&text).unwrap();
         assert_eq!(state, back);
+    }
+
+    #[test]
+    fn old_config_without_delta_still_loads() {
+        let path = temp_path("legacy");
+        fs::write(
+            &path,
+            r#"{"width":1000.0,"height":800.0,"x":0.0,"y":0.0,"maximized":false}"#,
+        )
+        .unwrap();
+
+        let state = load_from(&path).expect("旧配置应当能读");
+        assert_eq!((state.delta_width, state.delta_height), (0.0, 0.0));
+        assert_eq!(state.width, 1000.0);
+    }
+
+    #[test]
+    fn insane_delta_is_rejected() {
+        assert!(!WindowState {
+            delta_height: 1.0e6,
+            ..Default::default()
+        }
+        .is_sane());
     }
 
     #[test]
@@ -138,6 +175,8 @@ mod tests {
             x: -40.0,
             y: 24.0,
             maximized: true,
+            delta_width: 0.0,
+            delta_height: 89.0,
         };
 
         save_to(&path, &state).unwrap();
