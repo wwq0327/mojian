@@ -1,0 +1,29 @@
+[package]
+name = "mojian"
+version = "0.1.0"
+description = "墨见：极简 Markdown 预览与打印"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+name = "mojian_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mojian"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+comrak = "1.4.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

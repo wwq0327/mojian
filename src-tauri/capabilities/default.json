@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "主窗口：核心默认权限 + 打印",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:webview:allow-print"]
+}
