@@ -4,10 +4,8 @@ const { getCurrentWindow } = window.__TAURI__.window;
 const { listen } = window.__TAURI__.event;
 
 const body = document.getElementById("body");
-const nameEl = document.getElementById("name");
 const hint = document.getElementById("hint");
 const err = document.getElementById("err");
-const printBtn = document.getElementById("print");
 
 const APP_NAME = "墨见";
 
@@ -15,7 +13,6 @@ async function open(path) {
   try {
     const doc = await invoke("load_markdown", { path });
     body.innerHTML = doc.html;
-    nameEl.textContent = doc.title;
     document.title = doc.title;
     err.hidden = true;
     hint.hidden = true;
@@ -26,7 +23,6 @@ async function open(path) {
     } catch (_) {}
   } catch (e) {
     body.innerHTML = "";
-    nameEl.textContent = APP_NAME;
     document.title = APP_NAME;
     err.textContent = `打不开 ${path}：${e}`;
     err.hidden = false;
@@ -42,12 +38,17 @@ async function printDoc() {
   }
 }
 
-printBtn.addEventListener("click", printDoc);
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
     e.preventDefault();
     printDoc();
   }
+});
+
+// 右键菜单由 Rust 侧弹出原生菜单，网页自己的右键菜单不要
+document.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  invoke("show_context_menu").catch(() => {});
 });
 
 // 预览器里点链接不应把窗口导航走

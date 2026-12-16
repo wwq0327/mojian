@@ -43,7 +43,9 @@ mojian 文档.md          # 打开并预览
 mojian                  # 空窗口，把 .md 拖进来
 ```
 
-打印：`Ctrl+P` 或点右上角"打印"。打印输出会隐藏工具栏、背景纯白、表格与代码块不跨页断开。
+打印：在窗口里**右键**，菜单里选"打印"；`Ctrl+P` 也一样。打印输出会隐藏提示条、背景纯白、表格与代码块不跨页断开。
+
+窗口大小和位置会自动记住：关闭时写进 `~/.config/mojian/window.json`，下次启动按上次的样子还原。位置这一项在 X11 会话下有效，Wayland 下由合成器决定位置，应用设了也不生效——所以 Wayland 上实际只会恢复大小。删掉这个文件就回到默认的 1000×800。
 
 ## 设为 .md 的默认打开程序
 
@@ -75,6 +77,7 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 - 文件改动后不会自动刷新，需要重新打开
 - 不打包字体，中文回落系统字体（Noto Sans CJK），观感与 GitHub 网页略有差异
 - 窗口里点链接没反应
+- Wayland 下窗口位置恢复不了（见"用法"）
 
 ## 开发
 
@@ -101,9 +104,10 @@ mojian/
     ├── capabilities/default.json
     └── src/
         ├── main.rs             # 解析命令行参数
-        ├── lib.rs              # Tauri 启动与状态
+        ├── lib.rs              # Tauri 启动、窗口创建与状态、菜单
         ├── render.rs           # markdown → HTML
         ├── doc.rs              # 读文件、组装文档
+        ├── state.rs            # 窗口大小与位置的持久化
         └── commands.rs         # 前端可调用的命令
 ```
 
