@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# 把墨见注册成桌面应用，并设为 .md 文件的默认打开程序。
+# 只写用户目录，不需要 root；重复执行安全。
+#
+# 用法：scripts/set-default.sh [可执行文件路径]
+# 默认用 ~/.local/bin/mojian
+set -euo pipefail
+
+BIN="${1:-$HOME/.local/bin/mojian}"
+if [ ! -x "$BIN" ]; then
+  echo "找不到可执行文件：$BIN（先构建并安装）" >&2
+  exit 1
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APPS_DIR="$HOME/.local/share/applications"
+ICON_DIR="$HOME/.local/share/icons/hicolor/128x128/apps"
+
+mkdir -p "$APPS_DIR" "$ICON_DIR"
+cp "$ROOT/src-tauri/icons/icon.png" "$ICON_DIR/mojian.png"
+
+cat > "$APPS_DIR/mojian.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=墨见
+GenericName=Markdown 预览器
+Comment=极简 Markdown 预览与打印
+Exec=$BIN %f
+Icon=mojian
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=mojian
+EOF
+
+desktop-file-validate "$APPS_DIR/mojian.desktop"
+update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+
+# 参数顺序：xdg-mime default <desktop 文件 id> <mimetype>...
+xdg-mime default mojian.desktop text/markdown text/x-markdown
+
+echo "已注册：$APPS_DIR/mojian.desktop"
+echo "text/markdown 默认打开程序：$(xdg-mime query default text/markdown)"
+echo "撤销：xdg-mime default md.obsidian.Obsidian.desktop text/markdown"

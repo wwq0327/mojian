@@ -45,6 +45,20 @@ mojian                  # 空窗口，把 .md 拖进来
 
 打印：`Ctrl+P` 或点右上角"打印"。打印输出会隐藏工具栏、背景纯白、表格与代码块不跨页断开。
 
+## 设为 .md 的默认打开程序
+
+```bash
+./scripts/set-default.sh
+```
+
+脚本只写用户目录（不需要 root），做三件事：装图标、写 `~/.local/share/applications/mojian.desktop`、把 `text/markdown` 和 `text/x-markdown` 的默认程序设成墨见。重复执行安全。
+
+撤销默认（换回别的程序）：
+
+```bash
+xdg-mime default md.obsidian.Obsidian.desktop text/markdown
+```
+
 ## 渲染口径
 
 - GFM 扩展：表格、删除线、任务列表、自动链接、脚注
