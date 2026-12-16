@@ -28,7 +28,10 @@ pub fn run(initial: Option<PathBuf>) {
 
             match state::load() {
                 Some(saved) => {
-                    builder = builder.inner_size(saved.width, saved.height);
+                    // 尺寸与位置都必须和保存时用同一种口径：
+                    // 内容区尺寸配 inner_size，窗口外框位置配 position。
+                    let (width, height) = clamp_to_screen(&handle, saved.width, saved.height);
+                    builder = builder.inner_size(width, height);
                     if saved.maximized {
                         builder = builder.maximized(true);
                     } else if position_is_on_screen(&handle, saved.x, saved.y) {
@@ -51,23 +54,42 @@ pub fn run(initial: Option<PathBuf>) {
             let maximized = window.is_maximized().unwrap_or(false);
             match event {
                 // 最大化时的尺寸不记，恢复窗口时才知道该用哪个大小
-                WindowEvent::Resized(size) if !maximized => {
-                    if let (Ok(scale), Ok(mut guard)) = (window.scale_factor(), live.0.lock()) {
-                        let logical = size.to_logical::<f64>(scale);
-                        guard.width = logical.width;
-                        guard.height = logical.height;
+                WindowEvent::Resized(_) if !maximized => {
+                    if let (Ok(scale), Ok(inner), Ok(mut guard)) =
+                        (window.scale_factor(), window.inner_size(), live.0.lock())
+                    {
+                        let size = inner.to_logical::<f64>(scale);
+                        guard.width = size.width;
+                        guard.height = size.height;
                     }
                 }
-                WindowEvent::Moved(position) if !maximized => {
-                    if let (Ok(scale), Ok(mut guard)) = (window.scale_factor(), live.0.lock()) {
-                        let logical = position.to_logical::<f64>(scale);
-                        guard.x = logical.x;
-                        guard.y = logical.y;
+                WindowEvent::Moved(_) if !maximized => {
+                    if let (Ok(scale), Ok(position), Ok(mut guard)) =
+                        (window.scale_factor(), window.outer_position(), live.0.lock())
+                    {
+                        let position = position.to_logical::<f64>(scale);
+                        guard.x = position.x;
+                        guard.y = position.y;
                     }
                 }
                 WindowEvent::CloseRequested { .. } => {
                     let snapshot = live.0.lock().ok().map(|mut guard| {
                         guard.maximized = maximized;
+                        if !maximized {
+                            // 关闭前再查一次接口，拿到最终尺寸，不依赖事件里的口径
+                            if let (Ok(scale), Ok(inner), Ok(position)) = (
+                                window.scale_factor(),
+                                window.inner_size(),
+                                window.outer_position(),
+                            ) {
+                                let size = inner.to_logical::<f64>(scale);
+                                let position = position.to_logical::<f64>(scale);
+                                guard.width = size.width;
+                                guard.height = size.height;
+                                guard.x = position.x;
+                                guard.y = position.y;
+                            }
+                        }
                         *guard
                     });
                     if let Some(snapshot) = snapshot.filter(|s| s.is_sane()) {
@@ -110,4 +132,28 @@ fn position_is_on_screen(app: &AppHandle, x: f64, y: f64) -> bool {
         let bottom = (origin.y + size.height as i32) as f64 / scale + SLACK;
         (left..=right).contains(&x) && (top..=bottom).contains(&y)
     })
+}
+
+/// 恢复的尺寸不允许超过屏幕：配置被写坏或换过显示器时，窗口不该比屏幕还大。
+fn clamp_to_screen(app: &AppHandle, width: f64, height: f64) -> (f64, f64) {
+    const MARGIN: f64 = 80.0;
+    const FLOOR: f64 = 200.0;
+    let Ok(monitors) = app.available_monitors() else {
+        return (width, height);
+    };
+    let screen_width = monitors
+        .iter()
+        .map(|m| m.size().width as f64 / m.scale_factor())
+        .fold(0.0, f64::max);
+    let screen_height = monitors
+        .iter()
+        .map(|m| m.size().height as f64 / m.scale_factor())
+        .fold(0.0, f64::max);
+    if screen_width <= MARGIN || screen_height <= MARGIN {
+        return (width, height);
+    }
+    (
+        width.min(screen_width - MARGIN).max(FLOOR),
+        height.min(screen_height - MARGIN).max(FLOOR),
+    )
 }
