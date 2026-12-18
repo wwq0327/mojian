@@ -14,10 +14,14 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APPS_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/128x128/apps"
+ICON_ROOT="$HOME/.local/share/icons/hicolor"
 
-mkdir -p "$APPS_DIR" "$ICON_DIR"
-cp "$ROOT/src-tauri/icons/icon.png" "$ICON_DIR/mojian.png"
+mkdir -p "$APPS_DIR" "$ICON_ROOT/128x128/apps" "$ICON_ROOT/512x512/apps"
+cp "$ROOT/src-tauri/icons/icon.png" "$ICON_ROOT/128x128/apps/mojian.png"
+# 512 尺寸给高分屏用；没有这个文件就只装 128
+if [ -f "$ROOT/src-tauri/icons/icon-512.png" ]; then
+  cp "$ROOT/src-tauri/icons/icon-512.png" "$ICON_ROOT/512x512/apps/mojian.png"
+fi
 
 cat > "$APPS_DIR/mojian.desktop" <<EOF
 [Desktop Entry]
@@ -36,6 +40,7 @@ EOF
 
 desktop-file-validate "$APPS_DIR/mojian.desktop"
 update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+gtk-update-icon-cache "$ICON_ROOT" >/dev/null 2>&1 || true
 
 # 参数顺序：xdg-mime default <desktop 文件 id> <mimetype>...
 xdg-mime default mojian.desktop text/markdown text/x-markdown

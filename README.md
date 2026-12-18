@@ -85,7 +85,7 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 cd src-tauri
 cargo test                      # 16 项单元测试
 cargo tauri dev                 # 开发模式
-python3 scripts/make_icon.py    # 重新生成图标（纯标准库）
+python3 scripts/install_icon.py src-tauri/icons/candidates/seedream-markdown-cut.png   # 换图标（裁切缩放透明底原图）
 ```
 
 ## 目录
@@ -94,7 +94,11 @@ python3 scripts/make_icon.py    # 重新生成图标（纯标准库）
 mojian/
 ├── docs/开发方案.md            # 开发方案与实施记录
 ├── examples/demo.md            # 渲染效果示例
-├── scripts/make_icon.py        # 图标生成脚本
+├── scripts/
+│   ├── set-default.sh          # 注册桌面应用、装图标、设为 .md 默认程序
+│   ├── install_icon.py         # 把透明底原图裁切缩放成 icon.png / icon-512.png
+│   ├── make_icon_candidates.py # 图标设计稿（纯标准库渲染，含 .svg）
+│   └── make_icon.py            # 早期几何图标脚本，已不用于正式图标
 ├── ui/                         # 前端，纯静态，无构建步骤
 │   ├── index.html
 │   ├── app.js
