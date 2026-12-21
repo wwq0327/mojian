@@ -95,7 +95,8 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 - GFM 扩展：表格、删除线、任务列表、自动链接、脚注
 - 不生成标题锚点
 - **原始 HTML 整段丢弃**（沿用 comrak 默认行为）。`<script>`、`<iframe>` 不会执行；`<br>`、内联 `<img>` 这类写法也不会显示，需要改用 Markdown 语法
-- 危险链接（`javascript:` 等）被过滤
+- 危险链接（`javascript:`、`vbscript:`、`file:`、`data:` 等，含普通链接、图片与尖括号自动链接）被过滤
+- 远程图片仅允许 `https:`（页面 CSP 为 `img-src file: data: https:`），`http:` 远程图片不会加载
 - **本地图片可显示**：相对路径和根路径会按 Markdown 文件所在目录改写成 `file://` 绝对地址，路径里的空格和中文会做百分号编码
 - 链接可以显示但不可点击（点击不会把窗口导航走）
 - 单个文件上限 16 MiB，超限给页面内提示

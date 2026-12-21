@@ -753,6 +753,9 @@ fn try_angle_full(b: &[u8], start: usize, ctx: &mut Ctx) -> Option<(Node, usize)
     if let Some(close) = find_byte(b, i, b'>') {
         let inner = slice_str(b, i, close);
         if valid_uri_autolink(inner) {
+            if dangerous_url(inner, false) {
+                return None;
+            }
             let escaped = html::escape_text(inner);
             let href = html::escape_href(inner);
             let mut out = String::from("<a href=\"");
@@ -1014,6 +1017,11 @@ fn try_link(b: &[u8], start: usize, is_image: bool, ctx: &mut Ctx) -> Option<(St
         return Some((out, end));
     }
 
+    let label_html = render_inline(label_text, ctx);
+    // CommonMark：链接内不能再嵌套链接，出现内层链接时外层按普通文本处理
+    if label_html.contains("<a ") {
+        return None;
+    }
     let href = if dangerous_url(&url, false) { String::new() } else { html::escape_href(&url) };
     let mut out = String::from("<a href=\"");
     out.push_str(&href);
@@ -1024,7 +1032,7 @@ fn try_link(b: &[u8], start: usize, is_image: bool, ctx: &mut Ctx) -> Option<(St
         out.push('"');
     }
     out.push('>');
-    out.push_str(&render_inline(label_text, ctx));
+    out.push_str(&label_html);
     out.push_str("</a>");
     Some((out, end))
 }

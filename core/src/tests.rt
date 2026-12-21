@@ -350,3 +350,81 @@ fn insane_file_is_ignored() {
         Some(_) => panic!("离谱尺寸应被忽略"),
     }
 }
+// ---------------- 审计回归测试 ----------------
+
+#[unconfined]
+#[test]
+fn dangerous_autolinks_are_not_linked() {
+    let html = render::to_html("<javascript:alert(1)>\n\n<VBScript:msgbox(1)>\n\n<file:///etc/passwd>\n\n<data:text/html,x>\n");
+    must(!html.contains("href=\"javascript:"), "javascript: 自动链接未过滤");
+    must(!html.contains("href=\"VBScript:"), "vbscript: 自动链接未过滤");
+    must(!html.contains("href=\"file:"), "file: 自动链接未过滤");
+    must(!html.contains("href=\"data:"), "data: 自动链接未过滤");
+    has(&html, "&lt;javascript:alert(1)&gt;", "危险自动链接应按普通文本转义");
+}
+
+#[unconfined]
+#[test]
+fn safe_angle_autolinks_still_render() {
+    let html = render::to_html("<https://example.com>\n\n<mailto:a@b.com>\n");
+    has(&html, "href=\"https://example.com\"", "https 自动链接丢失");
+    has(&html, "href=\"mailto:a@b.com\"", "mailto 自动链接丢失");
+}
+
+#[unconfined]
+#[test]
+fn nested_links_do_not_nest_anchors() {
+    let html = render::to_html("[a [b](c)](d)\n");
+    must(!html.contains("href=\"d\""), "外层链接不应生成");
+    has(&html, "<a href=\"c\">b</a>", "内层链接应保留");
+    must(!html.contains("<a href=\"c\">b</a></a>"), "不应出现嵌套 <a>");
+}
+
+#[unconfined]
+#[test]
+fn nul_bytes_are_replaced_before_html() {
+    let html = render::to_html("a\u{0}b\n");
+    must(!html.contains("\u{0}"), "输出不应含 NUL");
+    has(&html, "a\u{FFFD}b", "NUL 应替换为 U+FFFD");
+}
+
+#[unconfined]
+#[test]
+fn deep_quote_nesting_does_not_crash() {
+    let mut doc = String::new();
+    let mut k = 0;
+    while k < 20000 {
+        doc.push('>');
+        k += 1;
+    }
+    doc.push_str(" x\n");
+    let html = render::to_html(&doc);
+    has(&html, "x", "深层引用的正文不应丢失");
+}
+
+#[unconfined]
+#[test]
+fn deep_list_nesting_is_capped() {
+    let mut doc = String::new();
+    let mut indent = String::new();
+    let mut k = 0;
+    while k < 300 {
+        doc.push_str(&indent);
+        doc.push_str("- x\n");
+        indent.push(' ');
+        indent.push(' ');
+        k += 1;
+    }
+    let html = render::to_html(&doc);
+    has(&html, "x", "深层列表的正文不应丢失");
+}
+
+#[unconfined]
+#[test]
+fn load_rejects_non_regular_file() {
+    let dir = temp_dir("not-regular");
+    match doc::load(dir.as_str()) {
+        Err(DocError::Io(msg)) => has(&msg, "普通文件", "目录应被当作非普通文件拒绝"),
+        _ => panic!("目录不应读取成功"),
+    }
+}

@@ -19,8 +19,9 @@ fn render(markdown: &str, base: Option<&str>) -> String {
         Some(b) => Some(b.to_string()),
         None => None,
     });
-    let lines = split_lines(markdown);
-    let blocks = parse_blocks(&lines, &mut ctx);
+    let clean = sanitize_nul(markdown);
+    let lines = split_lines(&clean);
+    let blocks = parse_blocks(&lines, &mut ctx, 0);
     let mut out = String::new();
     let mut i = 0;
     while i < blocks.len() {
@@ -29,6 +30,39 @@ fn render(markdown: &str, base: Option<&str>) -> String {
     }
     render_footnotes(&mut ctx, &mut out);
     out
+}
+
+/// 块级嵌套深度上限：超出后按普通段落文本渲染，避免深层引用/列表耗尽栈或内存。
+const MAX_NESTING: usize = 24;
+
+/// 把 NUL 字节替换成 U+FFFD：C 侧按 NUL 结尾字符串加载 HTML，裸 NUL 会截断整页。
+fn sanitize_nul(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut has_nul = false;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0 {
+            has_nul = true;
+            break;
+        }
+        i += 1;
+    }
+    if !has_nul {
+        return text.to_string();
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(b.len() + 16);
+    let mut k = 0;
+    while k < b.len() {
+        if b[k] == 0 {
+            out.push(0xEF);
+            out.push(0xBF);
+            out.push(0xBD);
+        } else {
+            out.push(b[k]);
+        }
+        k += 1;
+    }
+    html::bytes_to_string(out)
 }
 
 fn split_lines(src: &str) -> Vec<String> {
@@ -678,7 +712,7 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
     }
 }
 
-fn parse_list(lines: &[String], start: usize, first: ListMarker, ctx: &mut Ctx) -> (Block, usize) {
+fn parse_list(lines: &[String], start: usize, first: ListMarker, ctx: &mut Ctx, depth: usize) -> (Block, usize) {
     let ordered = first.ordered;
     let bullet = first.bullet;
     let start_num = first.start_num;
@@ -776,7 +810,7 @@ fn parse_list(lines: &[String], start: usize, first: ListMarker, ctx: &mut Ctx) 
         while raw.len() > 0 && is_blank(&raw[raw.len() - 1]) {
             raw.pop();
         }
-        let item_blocks = parse_blocks(&raw, ctx);
+        let item_blocks = parse_blocks(&raw, ctx, depth + 1);
         if inner_blank && item_blocks.len() > 1 {
             loose = true;
         }
@@ -1069,7 +1103,10 @@ fn contains_pipe(line: &str) -> bool {
 
 // ---------- 块解析主循环 ----------
 
-fn parse_blocks(lines: &[String], ctx: &mut Ctx) -> Vec<Block> {
+fn parse_blocks(lines: &[String], ctx: &mut Ctx, depth: usize) -> Vec<Block> {
+    if depth >= MAX_NESTING {
+        return vec![Block::Paragraph(join_lines(lines))];
+    }
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -1132,14 +1169,14 @@ fn parse_blocks(lines: &[String], ctx: &mut Ctx) -> Vec<Block> {
                     inner.push(l.clone());
                     j += 1;
                 }
-                let child = parse_blocks(&inner, ctx);
+                let child = parse_blocks(&inner, ctx, depth + 1);
                 blocks.push(Block::Quote(child));
                 i = j;
                 continue;
             }
             // 5) 列表
             if let Some(marker) = parse_list_marker(line) {
-                let (block, next) = parse_list(lines, i, marker, ctx);
+                let (block, next) = parse_list(lines, i, marker, ctx, depth);
                 blocks.push(block);
                 i = next;
                 continue;

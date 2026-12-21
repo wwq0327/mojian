@@ -53,6 +53,7 @@ static void push_event(int32_t tag, const char *path) {
         size_t len = strlen(path);
         if (len > MOJ_EVENT_PATH_CAP - 1) len = MOJ_EVENT_PATH_CAP - 1;
         memcpy(e->path, path, len);
+        e->path[len] = '\0';
         e->path_len = (int32_t)len;
     }
     q_tail = (q_tail + 1) % QUEUE_CAP;
@@ -195,8 +196,11 @@ static void extract_dropped_path(GtkSelectionData *data, gint info) {
                     push_event(MOJ_EVENT_OPEN_PATH, filename);
                     g_free(filename);
                 }
-            } else {
+            } else if (text[0] == '/' || g_file_test(text, G_FILE_TEST_EXISTS)) {
+                /* 纯文本只有像本地路径（绝对路径或确实存在的文件）才打开 */
                 push_event(MOJ_EVENT_OPEN_PATH, text);
+            } else if (debug_enabled()) {
+                fprintf(stderr, "[shim] drop text ignored: %s\n", text);
             }
         }
         g_free(text);

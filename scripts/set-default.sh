@@ -14,6 +14,14 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APPS_DIR="$HOME/.local/share/applications"
+
+# .desktop 的 Exec 字段需要转义：反斜杠、双引号、$、`，以及字段码引导符 %
+EXEC_ESC="$BIN"
+EXEC_ESC="${EXEC_ESC//\\/\\\\}"
+EXEC_ESC="${EXEC_ESC//\"/\\\"}"
+EXEC_ESC="${EXEC_ESC//\$/\\\$}"
+EXEC_ESC="${EXEC_ESC//\`/\\\`}"
+EXEC_ESC="${EXEC_ESC//%/%%}"
 ICON_ROOT="$HOME/.local/share/icons/hicolor"
 
 mkdir -p "$APPS_DIR" "$ICON_ROOT/128x128/apps" "$ICON_ROOT/512x512/apps"
@@ -29,7 +37,7 @@ Type=Application
 Name=墨见
 GenericName=Markdown 预览器
 Comment=极简 Markdown 预览与打印
-Exec=$BIN %f
+Exec="$EXEC_ESC" %f
 Icon=mojian
 Terminal=false
 Categories=Utility;TextEditor;
@@ -38,7 +46,9 @@ StartupNotify=true
 StartupWMClass=mojian
 EOF
 
-desktop-file-validate "$APPS_DIR/mojian.desktop"
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "$APPS_DIR/mojian.desktop"
+fi
 update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 gtk-update-icon-cache "$ICON_ROOT" >/dev/null 2>&1 || true
 
