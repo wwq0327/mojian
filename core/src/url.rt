@@ -1,14 +1,34 @@
 //! 图片地址改写与路径百分号编码（规则照搬原 render.rs）。
 
-pub fn rewrite_image_url(url: &str, base: &str) -> String {
-    let trimmed = trim_ascii(url);
+pub fn rewrite_image_url(url: &str, base: &str) -> String
+    ensures raw_unchanged {
+        specs.NoEdgeWhitespace url.now → specs.IsPassthrough url.now → result ≡ url.now
+    }
+    ensures raw_rewritten {
+        specs.NoEdgeWhitespace url.now → ¬ specs.IsPassthrough url.now → specs.FileTail result
+    }
+    ensures shape { result ≡ url.now ⊎ specs.FileTail result }
+{
+    if !has_edge_space(url) {
+        rewrite_image_url_trimmed(url, url, base)
+    } else {
+        let trimmed = trim_ascii(url);
+        rewrite_image_url_trimmed(trimmed, url, base)
+    }
+}
+
+fn rewrite_image_url_trimmed(trimmed: &str, original: &str, base: &str) -> String
+    ensures unchanged { specs.IsPassthrough trimmed.now → result ≡ original.now }
+    ensures rewritten { ¬ specs.IsPassthrough trimmed.now → specs.FileTail result }
+    ensures shape { result ≡ original.now ⊎ specs.FileTail result }
+{
     if trimmed.is_empty()
         || starts_with_str(trimmed, "#")
         || starts_with_str(trimmed, "data:")
         || starts_with_str(trimmed, "mailto:")
         || contains_str(trimmed, "://")
     {
-        return url.to_string();
+        return original.to_string();
     }
     let joined = if starts_with_str(trimmed, "/") {
         trimmed.to_string()
@@ -26,10 +46,28 @@ pub fn rewrite_image_url(url: &str, base: &str) -> String {
     out
 }
 
+fn is_ascii_ws_byte(byte: u8) -> bool
+    ensures { result ≡ specs.IsSpaceByte byte }
+{
+    byte == 9 || byte == 10 || byte == 12 || byte == 13 || byte == 32
+}
+
+fn has_edge_space(text: &str) -> bool
+    ensures { result ≡ true ↔ ¬ specs.NoEdgeWhitespace text.now }
+{
+    let b = text.as_bytes();
+    if b.len() == 0 {
+        false
+    } else {
+        is_ascii_ws_byte(b[0]) || is_ascii_ws_byte(b[b.len() - 1])
+    }
+}
+
 /// 只保留 URL 里安全的字符，其余字节按百分号编码；已有的 %XX 原样保留。
-pub fn encode_path(path: &str) -> String {
+pub fn encode_path(path: &str) -> String
+    ensures { specs.PctForm result }
+{
     let bytes = path.as_bytes();
-    let hex = b"0123456789ABCDEF";
     let mut out = String::with_capacity(path.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -45,19 +83,36 @@ pub fn encode_path(path: &str) -> String {
             out.push(byte as char);
         } else {
             out.push('%');
-            out.push(hex[(byte >> 4) as usize] as char);
-            out.push(hex[(byte & 15) as usize] as char);
+            out.push(hex_digit(byte >> 4) as char);
+            out.push(hex_digit(byte & 15) as char);
         }
         i += 1;
     }
     out
 }
 
-fn is_hex(byte: u8) -> bool {
+pub fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+    ensures { specs.HexByte result }
+{
+    if n < 10 {
+        b'0' + n
+    } else {
+        b'A' + (n - 10)
+    }
+}
+
+fn is_hex(byte: u8) -> bool
+    ensures { result ≡ true → specs.HexByte byte }
+    ensures { specs.HexByte byte → result ≡ true }
+{
     (byte >= b'0' && byte <= b'9') || (byte >= b'a' && byte <= b'f') || (byte >= b'A' && byte <= b'F')
 }
 
-fn is_safe(byte: u8) -> bool {
+fn is_safe(byte: u8) -> bool
+    ensures { result ≡ true → specs.PathByte byte }
+    ensures { specs.PathByte byte → result ≡ true }
+{
     (byte >= b'A' && byte <= b'Z')
         || (byte >= b'a' && byte <= b'z')
         || (byte >= b'0' && byte <= b'9')
@@ -103,32 +158,13 @@ fn clean_cur_dirs(path: &str) -> String {
 // ---- 小工具：避免依赖 std 的边界细节（也方便 M5 写契约） ----
 
 pub fn trim_ascii(text: &str) -> &str {
-    let b = text.as_bytes();
-    let mut start = 0;
-    let mut end = b.len();
-    while start < end && (b[start] == b' ' || b[start] == b'\t' || b[start] == b'\n' || b[start] == b'\r') {
-        start += 1;
-    }
-    while end > start && (b[end - 1] == b' ' || b[end - 1] == b'\t' || b[end - 1] == b'\n' || b[end - 1] == b'\r') {
-        end -= 1;
-    }
-    slice_str(text, start, end)
+    text.trim_ascii()
 }
 
-fn starts_with_str(text: &str, prefix: &str) -> bool {
-    let t = text.as_bytes();
-    let p = prefix.as_bytes();
-    if p.len() > t.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < p.len() {
-        if t[i] != p[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
+fn starts_with_str(text: &str, prefix: &str) -> bool
+    ensures { result ≡ true ↔ specs.HasPrefix prefix.now text.now }
+{
+    text.starts_with(prefix)
 }
 
 fn ends_with_slash(text: &str) -> bool {
@@ -136,32 +172,18 @@ fn ends_with_slash(text: &str) -> bool {
     b.len() > 0 && b[b.len() - 1] == b'/'
 }
 
-fn contains_str(text: &str, needle: &str) -> bool {
-    let t = text.as_bytes();
-    let n = needle.as_bytes();
-    if n.len() == 0 {
-        return true;
+fn contains_str(text: &str, needle: &str) -> bool
+    ensures { result ≡ true ↔ specs.HasInfix needle.now text.now }
+{
+    match text.find(needle) {
+        Some(_) => true,
+        None => false,
     }
-    if n.len() > t.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i + n.len() <= t.len() {
-        let mut k = 0;
-        while k < n.len() && t[i + k] == n[k] {
-            k += 1;
-        }
-        if k == n.len() {
-            return true;
-        }
-        i += 1;
-    }
-    false
 }
 
 fn slice_str(text: &str, start: usize, end: usize) -> &str {
-    match std::str::from_utf8(&text.as_bytes()[start..end]) {
-        Ok(s) => s,
-        Err(_) => "",
+    match text.get(start..end) {
+        Some(part) => part,
+        None => "",
     }
 }

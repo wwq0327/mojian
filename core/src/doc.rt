@@ -1,6 +1,8 @@
 //! 读 Markdown 文件，校验大小与编码，组装成可渲染的文档结构。
 //! 错误文案与原 Rust 实现逐字一致。
 
+#![dialect(Rust)]
+
 use crate::render;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,7 @@ impl DocError {
     }
 }
 
+#[unconfined]
 pub fn load(path: &str) -> Result<Doc, DocError> {
     let meta = match fs::metadata(path) {
         Ok(m) => m,

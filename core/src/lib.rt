@@ -1,7 +1,7 @@
 //! 墨见的纯逻辑核心：Markdown 渲染、文档读取、窗口状态。
 //! 不调用任何平台接口，便于单独测试和（M5）写契约与证明。
 
-#![dialect(Rust)]
+#![targets("x86_64-linux")]
 
 pub mod html;
 pub mod url;

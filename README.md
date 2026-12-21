@@ -2,9 +2,11 @@
 
 Ubuntu 上的便携极简 Markdown 预览器。只做两件事：**预览**和**打印**。GitHub 风格，界面上不出现源码。
 
-- 单个可执行文件，前端资源内嵌，拷到 `~/.local/bin` 就能用
+- 单个可执行文件，页面模板与样式内嵌，拷到 `~/.local/bin` 就能用
 - 命令行打开：`mojian 文件.md`；也可以把 `.md` 拖进窗口
-- 打印：工具栏按钮或 `Ctrl+P`，走系统打印对话框
+- 打印：窗口里**右键**选“打印”，或按 `Ctrl+P`，走系统打印对话框
+
+当前版本用 **Rattle** 重写，C 薄壳只负责 GTK3 / WebKitGTK 窗口与系统对话框；不再使用 Rust、Tauri 2、comrak、serde 或前端 JavaScript。
 
 ## 依赖
 
@@ -12,26 +14,23 @@ Ubuntu 上的便携极简 Markdown 预览器。只做两件事：**预览**和**
 
 ```bash
 sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-  libjavascriptcoregtk-4.1-dev build-essential pkg-config libssl-dev
+  libjavascriptcoregtk-4.1-dev build-essential pkg-config
 ```
 
-Rust 1.90 及以上（Tauri 2.12 起的最低要求），以及 Tauri CLI：
-
-```bash
-cargo install tauri-cli --version "^2"
-```
+- **Bazel 9.3.1**
+- 本机 Rattle 仓库：默认路径 `/home/walt/Projects/rattle/rattle`，写在 `MODULE.bazel` 的 `local_path_override(module_name = "rattle", path = ...)`；换机器时改这一行。
+- Rattle 编译器由 Bazel 从该仓库构建（`@rattle//bazel:rules.bzl`）。
 
 ## 构建
 
 ```bash
-cd src-tauri
-cargo tauri build --no-bundle
+bazel build //src:mojian
 ```
 
-产物是 `src-tauri/target/release/mojian`，单个文件。装到用户目录：
+产物是 `bazel-bin/src/mojian`（约 4.5 MB），单个文件。装到用户目录：
 
 ```bash
-cp src-tauri/target/release/mojian ~/.local/bin/
+cp bazel-bin/src/mojian ~/.local/bin/
 ```
 
 不生成 deb / AppImage / 桌面图标，卸载就是删掉这个文件。
@@ -43,7 +42,7 @@ mojian 文档.md          # 打开并预览
 mojian                  # 空窗口，把 .md 拖进来
 ```
 
-打印：在窗口里**右键**，菜单里选"打印"；`Ctrl+P` 也一样。打印输出会隐藏提示条、背景纯白、表格与代码块不跨页断开。
+打印：在窗口里**右键**，菜单里选“打印”；`Ctrl+P` 也一样。打印输出会隐藏提示条、背景纯白、表格与代码块不跨页断开。
 
 窗口大小和位置会自动记住：关闭时写进 `~/.config/mojian/window.json`，下次启动按上次的样子还原。位置这一项在 X11 会话下有效，Wayland 下由合成器决定位置，应用设了也不生效——所以 Wayland 上实际只会恢复大小。删掉这个文件就回到默认的 1000×800。
 
@@ -70,6 +69,54 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 - **本地图片可显示**：相对路径和根路径会按 Markdown 文件所在目录改写成 `file://` 绝对地址，路径里的空格和中文会做百分号编码
 - 链接可以显示但不可点击（点击不会把窗口导航走）
 - 单个文件上限 16 MiB，超限给页面内提示
+- 渲染口径由 `tests/fixtures/` 的 15 份 comrak 1.4.0 金样逐字节约束
+
+## 开发
+
+```bash
+bazel test //core:mojian_core_test --nocache_test_results --test_output=summary   # 25 项测试
+bazel build //core:mojian_core        # 核心库 + AnTT 证明检查
+bazel build //src:mojian              # 主程序（含 C 薄壳）
+bazel build //...                     # 全部目标
+bazel run //tools/render_cli -- 文件.md   # 开发用：把渲染 HTML 打到标准输出
+```
+
+换图标（裁切缩放透明底原图）：
+
+```bash
+python3 scripts/install_icon.py 原图.png
+python3 scripts/embed_ui.py         # 改了 ui/shell.html 后生成 src/ui_assets.rt
+```
+
+调试运行：
+
+```bash
+WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland MOJIAN_DEBUG=1 ./bazel-bin/src/mojian examples/demo.md
+```
+
+### 验证边界与已知证明缺口（如实声明）
+
+Rattle 是 research preview 工具链，未做安全审计；本项目把签名/验证边界写清楚，不假装全部已证明：
+
+- `//core:mojian_core`：根为纯 Rattle（`#![targets("x86_64-linux")]`）。**已证明**：
+  - `html::escape_text`、`escape_attr`、`escape_href`、`bytes_to_string`：输出字节不含裸 `<` `>` `"`（`specs.NoRaw`）。
+  - `url::encode_path`：输出满足 `specs.PctForm`（安全字母表 `A-Za-z0-9/-._~`，每个 `%` 后紧跟两个十六进制数字，已有 `%XX` 合法形态保持良构）。
+  - `url::rewrite_image_url_trimmed`：输入已去除首尾 ASCII 空白时，`IsPassthrough` 成立则原样返回 `original`，不成立则输出以 `file://` 开头并接 `PctForm` 尾部（`specs.FileTail`）。
+  - `url::rewrite_image_url`：对首尾无 ASCII 空白的输入（`specs.NoEdgeWhitespace`）直接给出“带 scheme/`data:`/`mailto:`/`#`/空串原样返回”和“其余产出 `file://` 前缀”两条契约；所有输入还满足 `result ≡ url ⊎ FileTail result`。带首尾空白的输入保持原行为（先 trim 再判断），但完整分类契约尚未提升到无前提形式，列为未决细化目标。
+  - 辅助函数 `is_hex`、`is_safe`、`hex_digit`、`starts_with_str`、`contains_str` 的契约均已证明。
+  - 关键契约做过“故意改坏 → 证明失败”反证（`escape_text` 漏转义 `<`、`encode_path` 放行裸 `<`、`rewrite_image_url_trimmed` 透传分支返回错值，三者均导致构建失败）；已还原。
+- **未证明/降级声明**：
+  - `doc`、`state` 模块暂列在 `core/BUILD.bazel` 的 `unproved = ["doc", "state"]`（IO 错误路径与完整 `doc::load`/`state::load_from` 契约仍未在 AnTT 中完成，见 `docs/rattle-重构方案.md` 的未决清单）；未用 `proved = False` 蒙混 `mojian_core`。
+  - `inline`、`render`、`tests`、`fixture_data` 及 `doc`/`state` 仍标注 `#![dialect(Rust)]`（做类型/安全边界检查，但未转成可证纯 Rattle）；`doc::load` 等 IO 函数标 `#[unconfined]`。
+  - C 薄壳（`platform/gtk_shim.c`）与 FFI 外壳 `//src:mojian` 使用 `proved = False`，不在证明范围内；未声明任何自定义 `axioms`。
+  - Rattle 编译器、AnTT 检查器、标准库契约、GTK/WebKitGTK、glibc 与系统打印对话框属于信任边界。
+- **人工/自动验收边界**：Wayland 下自动冒烟只验证了打开 `examples/demo.md`、空参数提示页、不存在文件错误页的页面加载；打印对话框、右键菜单、`Ctrl+P`、拖拽打开、真实点击关闭后的状态保存尚未人工逐项验收。
+
+## 性能与依赖观测（M6 实测）
+
+- 二进制：`bazel-bin/src/mojian`，4,545,552 字节（约 4.34 MiB / 4.5 MB）；ELF 64-bit PIE，含 debug_info、未 strip（Rattle image 要求不 strip 链接）。旧版文档指标 ≤10 MB，新版仍满足并以此为新预算。
+- 动态依赖：`readelf -d` 直接 NEEDED 仅有系统库（`libgcc_s.so.1`、`libc.so.6`、`ld-linux-x86-64.so.2`、`libwebkit2gtk-4.1.so.0`、`libsoup-3.0.so.0`、`libjavascriptcoregtk-4.1.so.0`、`libgtk-3.so.0`、`libgdk-3.so.0`、`libpangocairo-1.0.so.0`、`libcairo-gobject.so.2`、`libgdk_pixbuf-2.0.so.0`、`libatk-1.0.so.0`、`libpango-1.0.so.0`、`libcairo.so.2`、`libharfbuzz.so.0`、`libgio-2.0.so.0`、`libgobject-2.0.so.0`、`libgmodule-2.0.so.0`、`libglib-2.0.so.0`、`libz.so.1` 等及其传递依赖）；没有捆绑 Rust/Tauri 运行时库。
+- 冷启动：Wayland 下从进程启动到首批页面 `load event` 约 0.70–0.73 s（`MOJIAN_DEBUG=1`，首次实测 696.8–725.3 ms；含调试日志开销，仅作量级参考）。
 
 ## 已知限制
 
@@ -77,42 +124,30 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 - 文件改动后不会自动刷新，需要重新打开
 - 不打包字体，中文回落系统字体（Noto Sans CJK），观感与 GitHub 网页略有差异
 - 窗口里点链接没反应
-- Wayland 下窗口位置恢复不了（见"用法"）
-
-## 开发
-
-```bash
-cd src-tauri
-cargo test                      # 16 项单元测试
-cargo tauri dev                 # 开发模式
-python3 scripts/install_icon.py src-tauri/icons/candidates/seedream-markdown-cut.png   # 换图标（裁切缩放透明底原图）
-```
+- Wayland 下窗口位置恢复不了（见“用法”）
 
 ## 目录
 
 ```
 mojian/
-├── docs/开发方案.md            # 开发方案与实施记录
-├── examples/demo.md            # 渲染效果示例
-├── scripts/
-│   ├── set-default.sh          # 注册桌面应用、装图标、设为 .md 默认程序
-│   ├── install_icon.py         # 把透明底原图裁切缩放成 icon.png / icon-512.png
-│   ├── make_icon_candidates.py # 图标设计稿（纯标准库渲染，含 .svg）
-│   └── make_icon.py            # 早期几何图标脚本，已不用于正式图标
-├── ui/                         # 前端，纯静态，无构建步骤
-│   ├── index.html
-│   ├── app.js
-│   └── github-markdown.css     # vendored，MIT
-└── src-tauri/
-    ├── tauri.conf.json
-    ├── capabilities/default.json
-    └── src/
-        ├── main.rs             # 解析命令行参数
-        ├── lib.rs              # Tauri 启动、窗口创建与状态、菜单
-        ├── render.rs           # markdown → HTML
-        ├── doc.rs              # 读文件、组装文档
-        ├── state.rs            # 窗口大小与位置的持久化
-        └── commands.rs         # 前端可调用的命令
+├── MODULE.bazel / .bazelrc              # Bazel 模块与 Rattle 本地 override
+├── core/                                # mojian_core：纯逻辑核心
+│   ├── src/{lib,html,url,inline,render,doc,state,tests,fixture_data}.rt
+│   ├── specs/Lib.antt                   # AnTT 规约
+│   ├── proofs/{Lib,Invariants,Lemmas}.antt   # AnTT 证明辅助
+│   ├── BUILD.bazel                      # rattle_library + rattle_test
+│   └── src/fixtures/                    # 测试内嵌金样副本
+├── src/                                 # 主程序外壳（Rattle）
+│   ├── main.rt / app.rt / cli.rt / page.rt / platform.rt / ui_assets.rt
+│   └── BUILD.bazel                      # rattle_binary //src:mojian
+├── platform/                            # C 薄壳：gtk_shim.c/.h + BUILD.bazel
+├── ui/shell.html, github-markdown.css   # 无 JS 模板与样式（github-markdown-css，MIT）
+├── assets/icons/{icon.png,icon-512.png} # 桌面图标
+├── scripts/                             # embed_ui.py、set-default.sh、图标脚本
+├── tools/render_cli/                    # 开发用渲染 CLI
+├── tests/fixtures/{corpus,golden}/      # comrak 1.4.0 金样
+├── examples/demo.md
+└── docs/{rattle-重构方案.md,spike记录.md,开发方案.md}
 ```
 
 ## 第三方代码

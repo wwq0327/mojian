@@ -1,5 +1,7 @@
 //! 内嵌金样：语料与 comrak 1.4.0 导出的预期 HTML，由 tests/fixtures 生成（勿手改）。
 
+#![dialect(Rust)]
+
 pub struct Fixture {
     pub name: &'static str,
     pub md: &'static str,

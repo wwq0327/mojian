@@ -1,6 +1,8 @@
 //! 行内 Markdown 解析：转义、实体、代码 span、链接/图片、自动链接、原始 HTML 丢弃、
 //! 强调/删除线定界符算法、脚注引用。规则按 comrak 1.4.0 的 GFM 口径对齐。
 
+#![dialect(Rust)]
+
 use crate::html;
 use crate::url::encode_path;
 

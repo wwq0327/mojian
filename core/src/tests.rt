@@ -1,5 +1,7 @@
 //! 从原 Rust 测试逐项移植：渲染 11、文档 5、状态 8，外加 15 份 comrak 金样比对。
 
+#![dialect(Rust)]
+
 use crate::doc::{self, DocError, MAX_BYTES};
 use crate::fixture_data;
 use crate::render;
@@ -18,6 +20,7 @@ fn has(text: &str, needle: &str, what: &str) {
     }
 }
 
+#[unconfined]
 fn temp_dir(tag: &str) -> String {
     let base = std::env::temp_dir();
     let base_s = String::from(base.as_path().to_string_lossy());
@@ -50,6 +53,7 @@ fn state_of(
 
 // ---------------- render ----------------
 
+#[unconfined]
 #[test]
 fn table_and_strikethrough_render() {
     let html = render::to_html("| a | b |\n|---|---|\n| 1 | 2 |\n\n~~gone~~\n");
@@ -58,6 +62,7 @@ fn table_and_strikethrough_render() {
     has(&html, "<del>gone</del>", "删除线未渲染");
 }
 
+#[unconfined]
 #[test]
 fn task_list_renders_checkbox() {
     let html = render::to_html("- [x] 做完了\n- [ ] 没做\n");
@@ -65,12 +70,14 @@ fn task_list_renders_checkbox() {
     has(&html, "checked", "已完成项缺少 checked");
 }
 
+#[unconfined]
 #[test]
 fn fenced_code_keeps_language_class() {
     let html = render::to_html("```rust\nfn main() {}\n```\n");
     has(&html, "<code class=\"language-rust\">", "代码块语言标记丢失");
 }
 
+#[unconfined]
 #[test]
 fn raw_html_is_dropped() {
     let html = render::to_html("<script>alert(1)</script>\n\n正常文字\n");
@@ -78,48 +85,56 @@ fn raw_html_is_dropped() {
     has(&html, "正常文字", "正文丢失");
 }
 
+#[unconfined]
 #[test]
 fn heading_has_no_id_anchor() {
     let html = render::to_html("# 标题\n");
     has(&html, "<h1>标题</h1>", "标题未渲染或带了 id");
 }
 
+#[unconfined]
 #[test]
 fn local_images_become_file_urls() {
     let html = render::to_html_with_base("![图](./a.png)\n", "/home/walt/docs");
     has(&html, "src=\"file:///home/walt/docs/a.png\"", "本地图片地址未改写");
 }
 
+#[unconfined]
 #[test]
 fn existing_escapes_are_not_double_encoded() {
     let html = render::to_html_with_base("![图](./a%20b.png)\n", "/home/walt/docs");
     has(&html, "src=\"file:///home/walt/docs/a%20b.png\"", "已有转义被重复编码");
 }
 
+#[unconfined]
 #[test]
 fn spaces_in_angle_bracket_paths_are_encoded() {
     let html = render::to_html_with_base("![图](<./a b.png>)\n", "/home/walt/docs");
     has(&html, "src=\"file:///home/walt/docs/a%20b.png\"", "空格未编码");
 }
 
+#[unconfined]
 #[test]
 fn non_ascii_paths_are_percent_encoded() {
     let html = render::to_html_with_base("![图](./图片.png)\n", "/tmp");
     has(&html, "src=\"file:///tmp/%E5%9B%BE%E7%89%87.png\"", "非 ASCII 路径未编码");
 }
 
+#[unconfined]
 #[test]
 fn remote_images_are_untouched() {
     let html = render::to_html_with_base("![图](https://example.com/a.png)\n", "/tmp");
     has(&html, "src=\"https://example.com/a.png\"", "远程图片地址被改写");
 }
 
+#[unconfined]
 #[test]
 fn root_paths_are_absolute() {
     let html = render::to_html_with_base("![图](/srv/a.png)\n", "/tmp");
     has(&html, "src=\"file:///srv/a.png\"", "根路径未按绝对路径处理");
 }
 
+#[unconfined]
 #[test]
 fn golden_fixtures_match() {
     let mut failures = String::new();
@@ -138,6 +153,7 @@ fn golden_fixtures_match() {
 
 // ---------------- doc ----------------
 
+#[unconfined]
 #[test]
 fn load_reads_utf8_file_and_sets_title() {
     let dir = temp_dir("utf8");
@@ -158,6 +174,7 @@ fn load_reads_utf8_file_and_sets_title() {
     }
 }
 
+#[unconfined]
 #[test]
 fn load_rejects_non_utf8() {
     let dir = temp_dir("nonutf8");
@@ -173,6 +190,7 @@ fn load_rejects_non_utf8() {
     }
 }
 
+#[unconfined]
 #[test]
 fn load_rejects_oversize() {
     let dir = temp_dir("oversize");
@@ -191,6 +209,7 @@ fn load_rejects_oversize() {
     }
 }
 
+#[unconfined]
 #[test]
 fn load_reports_missing_file() {
     let dir = temp_dir("missing");
@@ -203,6 +222,7 @@ fn load_reports_missing_file() {
     }
 }
 
+#[unconfined]
 #[test]
 fn error_messages_are_readable() {
     must(DocError::NotUtf8.message().contains("UTF-8"), "非 UTF-8 文案缺关键字");
@@ -219,6 +239,7 @@ fn error_messages_are_readable() {
 
 // ---------------- state ----------------
 
+#[unconfined]
 fn temp_state_path(tag: &str) -> String {
     let dir = temp_dir(&format!("state-{}", tag));
     let _ = fs::remove_dir_all(dir.as_str());
@@ -228,6 +249,7 @@ fn temp_state_path(tag: &str) -> String {
     }
 }
 
+#[unconfined]
 #[test]
 fn roundtrip_through_json() {
     let s = state_of(1280.0, 720.0, 120.0, 80.0, false, 52.0, 89.0);
@@ -238,6 +260,7 @@ fn roundtrip_through_json() {
     }
 }
 
+#[unconfined]
 #[test]
 fn old_config_without_delta_still_loads() {
     let path = temp_state_path("legacy");
@@ -256,11 +279,13 @@ fn old_config_without_delta_still_loads() {
     }
 }
 
+#[unconfined]
 #[test]
 fn insane_delta_is_rejected() {
     must(!state_of(1000.0, 800.0, 0.0, 0.0, false, 0.0, 1.0e6).is_sane(), "超大 delta 应拒绝");
 }
 
+#[unconfined]
 #[test]
 fn insane_values_are_rejected() {
     must(WindowState::default().is_sane(), "默认状态应合法");
@@ -269,6 +294,7 @@ fn insane_values_are_rejected() {
     must(!state_of(1000.0, 800.0, 1.0e9, 0.0, false, 0.0, 0.0).is_sane(), "超大坐标应拒绝");
 }
 
+#[unconfined]
 #[test]
 fn save_then_load_from_file() {
     let path = temp_state_path("roundtrip");
@@ -285,6 +311,7 @@ fn save_then_load_from_file() {
     }
 }
 
+#[unconfined]
 #[test]
 fn missing_file_returns_none() {
     let dir = temp_state_path("missing");
@@ -295,6 +322,7 @@ fn missing_file_returns_none() {
     }
 }
 
+#[unconfined]
 #[test]
 fn garbage_file_returns_none() {
     let path = temp_state_path("garbage");
@@ -308,6 +336,7 @@ fn garbage_file_returns_none() {
     }
 }
 
+#[unconfined]
 #[test]
 fn insane_file_is_ignored() {
     let path = temp_state_path("insane");

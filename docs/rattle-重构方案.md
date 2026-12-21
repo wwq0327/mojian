@@ -314,3 +314,32 @@ mojian/
 2. **证明深度**：推荐分阶段——M1–M4 用 Rust 方言保安全并跑通功能，M5 再把 `mojian_core` 转纯 Rattle 写契约与证明。
 3. **体积指标**：原 ≤10 MB 可能保不住（Rattle image 自带 Rust std），接受 M0 实测后重定预算吗？
 4. **旧代码清理时机**：推荐 M4 功能验收通过后再删 `src-tauri/` 与 `ui/app.js`（git 历史随时可回退），不在 M0 就删。
+## 12. 实施进展与未决项（截至 2026-12-21）
+
+### 已完成并提交（commit `b569d11`）
+
+- **M0–M4**：Bazel + 本机 Rattle；GTK3/WebKitGTK C 薄壳；`mojian_core` 六模块与 15 份 comrak 金样、25 项测试；Rattle 外壳（`src/{main,app,cli,page,platform,ui_assets}.rt`）、无 JS 的 `ui/shell.html`、图标迁到 `assets/icons/`、旧 `src-tauri/` 与 `ui/app.js`/`ui/index.html` 删除。
+
+### M5 当前状态（已实现部分 + 未决目标）
+
+**已完成（`bazel build //core:mojian_core` 通过）**：
+
+- `core/BUILD.bazel` 收敛为 `unproved = ["doc", "state"]`；根 `core/src/lib.rt` 切为纯 Rattle；`html.rt`、`url.rt` 为纯 Rattle；Rust 方言的 IO/测试入口加 `#[unconfined]`。
+- 新增 `core/specs/Lib.antt`、`core/proofs/{Lib,Invariants,Lemmas}.antt`。
+- 已证明：`html::{escape_text, escape_attr, escape_href, bytes_to_string}` 的 `NoRaw`；`url::encode_path` 的 `PctForm`；`url::{hex_digit, is_hex, is_safe, starts_with_str, contains_str, is_ascii_ws_byte, has_edge_space}` 的契约；`url::rewrite_image_url_trimmed` 的精确 passthrough/`FileTail`/`shape` 契约；`url::rewrite_image_url` 在 `NoEdgeWhitespace` 前提下的原样返回/`file://` 分类契约及无条件 `shape` 契约。
+- 变异反证三项（`escape_text`、`encode_path`、`rewrite_image_url_trimmed`）均“改坏 → 证明失败 → 恢复通过”；`bazel test //core:mojian_core_test --nocache_test_results --test_output=summary` 25 passed, 0 failed。
+
+**未决目标（如实保留，未用 `proved = False` 蒙混 `mojian_core`）**：
+
+1. `doc::load`：尚未证明“超 16 MiB 在读取前返回 `TooLarge`”与“非 UTF-8 返回 `NotUtf8`”的 IO 契约；`doc` 仍在 `unproved` 名单。
+2. `state::load_from`：尚未证明“只有 `is_sane` 通过才返回 `Some`”；`state` 仍在 `unproved` 名单。
+3. `inline`、`render`、`doc`、`state` 仍标 `#![dialect(Rust)]`，没有 AnTT 契约，尚未迁成纯 Rattle；计划中的 `render` 边界契约（不 panic、进度界、长度界）未落地。
+4. `url::rewrite_image_url` 对带首尾 ASCII 空白输入的完整分类契约尚未写成无前提形式（目前只证 helper 精确契约 + 无条件 `shape` 分支）。
+5. 顶层 `//src:mojian` 依赖 C 薄壳 FFI，采用 `proved = False` 而非 `axioms` 清单；未声明自定义 axioms。
+
+### M6 当前状态
+
+- README 已按 Rattle/Bazel 现状重写；`docs/开发方案.md` 顶部标注历史文档；`docs/spike记录.md` 已补 M5/M6 记录。
+- 实测：`bazel-bin/src/mojian` 4,545,552 字节（约 4.5 MB，未 strip，含 debug_info），沿用 ≤10 MB 预算仍满足；`readelf -d` 直接 NEEDED 均为系统库（WebKitGTK/GTK3/soup/JavaScriptCoreGTK 等及其传递依赖），无捆绑 Rust/Tauri 运行时；Wayland 下调试运行冷启动到首次 `load event` 约 0.70–0.73 s（含调试日志，量级参考）。
+- 路径清理：`scripts/set-default.sh` 已指向 `assets/icons/`；无 `src-tauri`/cargo/tauri 构建残留（测试语料与金样中的 `../src-tauri/icons/icon.png` 为渲染输入字符串，保留不改；`MODULE.bazel` 的 `cargo-nightly` 属 Rattle/Bazel 的 Rust 工具链下载项）。
+- 未完成的人工验收：真实打印对话框与打印样式、右键菜单、`Ctrl+P`、拖拽打开、点击关闭保存窗口状态、`scripts/set-default.sh` 实测 `gio open` 等仍需人工逐项过（自动冒烟只验证页面加载事件）。

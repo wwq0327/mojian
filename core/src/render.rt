@@ -1,5 +1,7 @@
 //! Markdown → HTML 的块级解析与渲染（GFM 口径，对齐 comrak 1.4.0 金样）。
 
+#![dialect(Rust)]
+
 use crate::html;
 use crate::inline::{render_inline, Ctx};
 use crate::url;

@@ -1,0 +1,5 @@
+pub mod Lemmas
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.mojian_core.crate.proofs.Lemmas use no_raw_append, pct_append, pct_add_safe, pct_append_byte, pct_append_triple, hex_lt, path_lt, hex_not_raw
+
+pub ruleset default_tactic = (auto, no_raw_append, pct_append, pct_add_safe, pct_append_byte, pct_append_triple, hex_lt, path_lt, hex_not_raw)

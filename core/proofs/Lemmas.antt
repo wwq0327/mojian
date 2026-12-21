@@ -1,0 +1,59 @@
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use ⊤, inl, inr, refl, ◌<◌, ◌≡◌, ◌≢◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from Rattle.mojian_core.specs use NoRaw, HexByte, PathByte, PctForm
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from std.Path use ap, subst, sym
+
+pub no_raw_append : (xs ys : List ℕ) → NoRaw xs → NoRaw ys → NoRaw (xs ++ ys)
+no_raw_append [] ys hx hy = hy
+no_raw_append (x ∷ xs) ys hx hy = (hx.0, no_raw_append xs ys hx.1 hy)
+
+pub pct_add_safe : (b : ℕ) (ys : List ℕ) → PathByte b → PctForm ys → PctForm (b ∷ ys)
+pct_add_safe b [] hb hy = hb
+pct_add_safe b [ c ] hb hy = (hb, hy)
+pct_add_safe b (c ∷ d ∷ tail) hb hy = inl (hb, hy)
+
+pub pct_append : (xs ys : List ℕ) → PctForm xs → PctForm ys → PctForm (xs ++ ys)
+pct_append [] ys hx hy = hy
+pct_append (b ∷ []) ys hx hy = pct_add_safe b ys hx hy
+pct_append (b ∷ c ∷ []) ys hx hy =
+    pct_add_safe b (c ∷ ys) hx.0 (pct_add_safe c ys hx.1 hy)
+pct_append (b ∷ c ∷ d ∷ tail) ys (inl hx) hy =
+    pct_add_safe b ((c ∷ d ∷ tail) ++ ys) hx.0 (pct_append (c ∷ d ∷ tail) ys hx.1 hy)
+pct_append (b ∷ c ∷ d ∷ tail) ys (inr hx) hy =
+    inr (hx.0, (hx.1.0, (hx.1.1.0, pct_append tail ys hx.1.1.1 hy)))
+
+pub path_lt : (b : ℕ) → PathByte b → b < 0x80
+path_lt b h = grind only h
+
+pub hex_lt : (b : ℕ) → HexByte b → b < 0x80
+hex_lt b h = grind only h
+
+pub pct_triple : (h1 h2 : ℕ) → HexByte h1 → HexByte h2 → PctForm [ 37, h1, h2 ]
+pct_triple h1 h2 h1h h2h = inr (refl, (h1h, (h2h, tt)))
+
+pub pct_append_byte : (xs : List ℕ) (b : ℕ) → PctForm xs → PathByte b
+    → PctForm (xs ++ encode b)
+pct_append_byte xs b hx hb =
+    subst (λ ys. PctForm (xs ++ ys)) (sym (encode_ascii (path_lt b hb)))
+        (pct_append xs [ b ] hx hb)
+
+pub append3_encode : (xs : List ℕ) (h1 h2 : ℕ) → HexByte h1 → HexByte h2
+    → (((xs ++ encode 37) ++ encode h1) ++ encode h2) ≡ (xs ++ [ 37, h1, h2 ])
+append3_encode xs h1 h2 h1h h2h =
+    let e37 : encode 37 ≡ [ 37 ] = encode_ascii (grind) in
+    let e1 : encode h1 ≡ [ h1 ] = encode_ascii (hex_lt h1 h1h) in
+    let e2 : encode h2 ≡ [ h2 ] = encode_ascii (hex_lt h2 h2h) in
+    grind only (e37, e1, e2, append_assoc)
+
+pub pct_append_triple : (xs : List ℕ) (h1 h2 : ℕ) → PctForm xs → HexByte h1 → HexByte h2
+    → PctForm (((xs ++ encode 37) ++ encode h1) ++ encode h2)
+pct_append_triple xs h1 h2 hx h1h h2h =
+    subst (λ ys. PctForm ys) (sym (append3_encode xs h1 h2 h1h h2h))
+        (pct_append xs [ 37, h1, h2 ] hx (pct_triple h1 h2 h1h h2h))
+
+
+pub hex_not_raw : (b : ℕ) → HexByte b → (b ≢ 60 × b ≢ 62 × b ≢ 34)
+hex_not_raw b h = grind only h

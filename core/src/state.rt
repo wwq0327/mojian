@@ -3,6 +3,8 @@
 //! 存在 `$XDG_CONFIG_HOME/mojian/window.json`，默认即 `~/.config/mojian/window.json`。
 //! 文件格式与原 serde_json 输出一致，旧配置文件可直接读。
 
+#![dialect(Rust)]
+
 use std::fs;
 
 const MIN_SIZE: f64 = 200.0;
@@ -58,6 +60,7 @@ fn abs_f64(v: f64) -> f64 {
 }
 
 /// 配置文件路径；拿不到家目录时返回 None。
+#[unconfined]
 pub fn config_path() -> Option<String> {
     let base = match env_nonempty("XDG_CONFIG_HOME") {
         Some(x) => {
@@ -75,6 +78,7 @@ pub fn config_path() -> Option<String> {
     }
 }
 
+#[unconfined]
 fn home_default_config() -> Option<String> {
     match env_nonempty("HOME") {
         Some(home) => Some(join_path(&home, ".config")),
@@ -82,6 +86,7 @@ fn home_default_config() -> Option<String> {
     }
 }
 
+#[unconfined]
 fn env_nonempty(name: &str) -> Option<String> {
     match std::env::var_os(name) {
         Some(v) => {
@@ -111,6 +116,7 @@ fn join_path(base: &str, child: &str) -> String {
 }
 
 /// 读取上次保存的状态；文件不存在、损坏或数值离谱都返回 None。
+#[unconfined]
 pub fn load() -> Option<WindowState> {
     match config_path() {
         Some(path) => load_from(&path),
@@ -119,6 +125,7 @@ pub fn load() -> Option<WindowState> {
 }
 
 /// 把状态写入默认配置文件。
+#[unconfined]
 pub fn save(state: &WindowState) -> Result<(), String> {
     match config_path() {
         Some(path) => save_to(&path, state),
@@ -126,6 +133,7 @@ pub fn save(state: &WindowState) -> Result<(), String> {
     }
 }
 
+#[unconfined]
 pub fn load_from(path: &str) -> Option<WindowState> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
@@ -139,6 +147,7 @@ pub fn load_from(path: &str) -> Option<WindowState> {
     }
 }
 
+#[unconfined]
 pub fn save_to(path: &str, state: &WindowState) -> Result<(), String> {
     let parent = parent_dir(path);
     if parent.len() > 0 {

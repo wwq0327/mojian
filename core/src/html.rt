@@ -1,6 +1,10 @@
 //! HTML 文本/属性转义，规则与 comrak 1.4.0 的输出一致：& < > " 转实体，单引号不转。
 
-pub fn escape_text(text: &str) -> String {
+use crate::url::hex_digit;
+
+pub fn escape_text(text: &str) -> String
+    ensures { specs.NoRaw result }
+{
     let mut out: Vec<u8> = Vec::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -23,14 +27,17 @@ pub fn escape_text(text: &str) -> String {
 }
 
 /// 用于 class="..."、title="..." 等属性里的转义：与正文同样处理。
-pub fn escape_attr(text: &str) -> String {
+pub fn escape_attr(text: &str) -> String
+    ensures { specs.NoRaw result }
+{
     escape_text(text)
 }
 
 /// href/src 属性里的 URL 转义：保留已百分号编码的地址，转义 & " < >，
 /// 非 ASCII 与空白等按字节百分号编码（与 comrak 的 escape_href 口径一致）。
-pub fn escape_href(url: &str) -> String {
-    let hex = b"0123456789ABCDEF";
+pub fn escape_href(url: &str) -> String
+    ensures { specs.NoRaw result }
+{
     let bytes = url.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(url.len());
     let mut i = 0;
@@ -42,15 +49,17 @@ pub fn escape_href(url: &str) -> String {
             out.push(b);
         } else {
             out.push(b'%');
-            out.push(hex[(b >> 4) as usize]);
-            out.push(hex[(b & 15) as usize]);
+            out.push(hex_digit(b >> 4));
+            out.push(hex_digit(b & 15));
         }
         i += 1;
     }
     bytes_to_string(out)
 }
 
-fn is_href_safe(b: u8) -> bool {
+fn is_href_safe(b: u8) -> bool
+    ensures { result ≡ true → (b ≢ 60 × b ≢ 62 × b ≢ 34) }
+{
     (b >= b'A' && b <= b'Z')
         || (b >= b'a' && b <= b'z')
         || (b >= b'0' && b <= b'9')
@@ -78,7 +87,9 @@ fn is_href_safe(b: u8) -> bool {
         || b == b'%'
 }
 
-pub fn bytes_to_string(bytes: Vec<u8>) -> String {
+pub fn bytes_to_string(bytes: Vec<u8>) -> String
+    ensures { specs.NoRaw bytes → specs.NoRaw result }
+{
     match String::from_utf8(bytes) {
         Ok(s) => s,
         Err(_) => String::new(),

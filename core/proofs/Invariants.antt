@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+from Rattle.mojian_core.crate.given use html-escape_text-given, html-escape_href-given, url-encode_path-given
+from Rattle.mojian_core.specs use NoRaw, PctForm
+
+abbrev pub html-escape_text {𝓁} : html-escape_text-given {𝓁, _}
+html-escape_text = record { loop-i = λ now. NoRaw now.out; }
+
+abbrev pub url-encode_path {𝓁} : url-encode_path-given {𝓁, _}
+url-encode_path = record { loop-i = λ now. PctForm now.out; }
+
+abbrev pub html-escape_href {𝓁} : html-escape_href-given {𝓁, _}
+html-escape_href = record { loop-i = λ now. NoRaw now.out; }

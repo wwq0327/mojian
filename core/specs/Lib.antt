@@ -1,0 +1,67 @@
+-- 墨见核心规约（M5）。
+from Prim.Native.Nat use ℕ
+from native.List use drop, get_elem?, length, take
+from std.Option use Option, none, some
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.core.specs.Text.Str.Pattern use StartsWith, Trims
+from Rattle.core.specs.Text.Char use is_ascii_whitespace
+from RattleGenerated.Prelude use Bool, List, [], false, ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ⊤, ◌⊎◌, ◌≤◌, ◌+◌
+
+-- 输出字节里不出现裸的 < > "
+abbrev pub NoRaw : List ℕ → Type 0
+NoRaw [] = ⊤
+NoRaw (b ∷ rest) = (b ≢ 60 × b ≢ 62 × b ≢ 34) × NoRaw rest
+
+-- 十六进制数字字节：0-9 A-F a-f
+abbrev pub HexByte : (b : ℕ) → Type 0
+HexByte b =
+    (48 ≤ b × b ≤ 57) ⊎ (65 ≤ b × b ≤ 70) ⊎ (97 ≤ b × b ≤ 102)
+
+-- encode_path 原样保留的路径安全字节（不含 %，% 只作为转义引导符出现）
+abbrev pub PathByte : (b : ℕ) → Type 0
+PathByte b =
+    (65 ≤ b × b ≤ 90) ⊎ (97 ≤ b × b ≤ 122) ⊎ (48 ≤ b × b ≤ 57)
+    ⊎ b ≡ 47 ⊎ b ≡ 45 ⊎ b ≡ 46 ⊎ b ≡ 95 ⊎ b ≡ 126
+
+-- encode_path 输出的精确形状：安全字节，或 % 后紧跟两个十六进制数字。
+abbrev pub PctForm : List ℕ → Type 0
+PctForm [] = ⊤
+PctForm (b ∷ []) = PathByte b
+PctForm (b ∷ h1 ∷ []) = PathByte b × PctForm [ h1 ]
+PctForm (b ∷ h1 ∷ h2 ∷ rest) =
+    (PathByte b × PctForm (h1 ∷ h2 ∷ rest))
+    ⊎ (b ≡ 37 × (HexByte h1 × (HexByte h2 × PctForm rest)))
+
+-- URL 改写契约用到的前缀/中缀关系。
+abbrev pub HasPrefix : (prefix text : List ℕ) → Type 0
+HasPrefix prefix text = take (length prefix) text ≡ prefix
+
+abbrev pub HasInfix : (needle text : List ℕ) → Type 0
+HasInfix needle text =
+    (position : ℕ) × (len : ℕ) × IsBoundary text position
+    × StartsWith needle (drop position text) (some len)
+
+-- 去掉首尾空白后无需改写成 file:// 的地址。
+abbrev pub IsPassthrough : List ℕ → Type 0
+IsPassthrough t =
+    (t ≡ [])
+    ⊎ HasPrefix [ 35 ] t
+    ⊎ HasPrefix [ 100, 97, 116, 97, 58 ] t
+    ⊎ HasPrefix [ 109, 97, 105, 108, 116, 111, 58 ] t
+    ⊎ HasInfix [ 58, 47, 47 ] t
+
+abbrev pub FileTail : List ℕ → Type 0
+FileTail result = (rest : List ℕ) × (result ≡ [ 102, 105, 108, 101, 58, 47, 47 ] ++ rest)
+
+abbrev pub TrimsAscii : (whole rest : List ℕ) → Type 0
+TrimsAscii whole rest = Trims is_ascii_whitespace whole rest
+
+-- 首尾字节都不是 ASCII 空白（空串也算）。NoEdgeWhitespace 为真时 trim_ascii 是恒等。
+abbrev pub IsSpaceByte : ℕ → Bool
+IsSpaceByte = is_ascii_whitespace
+
+abbrev pub NoEdgeWhitespace : List ℕ → Type 0
+NoEdgeWhitespace text =
+    (length text ≡ 0)
+    ⊎ ((b : ℕ) → get_elem? text 0 ≡ some b → IsSpaceByte b ≡ false)
+      × ((i : ℕ) (b : ℕ) → i + 1 ≡ length text → get_elem? text i ≡ some b → IsSpaceByte b ≡ false)
