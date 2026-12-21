@@ -1,0 +1,1536 @@
+//! Markdown → HTML 的块级解析与渲染（GFM 口径，对齐 comrak 1.4.0 金样）。
+
+use crate::html;
+use crate::inline::{render_inline, Ctx};
+use crate::url;
+
+pub fn to_html(markdown: &str) -> String {
+    render(markdown, None)
+}
+
+pub fn to_html_with_base(markdown: &str, base: &str) -> String {
+    render(markdown, Some(base))
+}
+
+fn render(markdown: &str, base: Option<&str>) -> String {
+    let mut ctx = Ctx::new(match base {
+        Some(b) => Some(b.to_string()),
+        None => None,
+    });
+    let lines = split_lines(markdown);
+    let blocks = parse_blocks(&lines, &mut ctx);
+    let mut out = String::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        render_block(&blocks[i], &mut ctx, &mut out, false, None);
+        i += 1;
+    }
+    render_footnotes(&mut ctx, &mut out);
+    out
+}
+
+fn split_lines(src: &str) -> Vec<String> {
+    let b = src.as_bytes();
+    let mut lines: Vec<String> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i <= b.len() {
+        if i == b.len() || b[i] == b'\n' {
+            let mut end = i;
+            if end > start && b[end - 1] == b'\r' {
+                end -= 1;
+            }
+            let mut line = html::bytes_to_string(b[start..end].to_vec());
+            if i == b.len() && start == i {
+                // 末尾换行后的空串不入列
+            } else {
+                lines.push(line);
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    lines
+}
+
+enum Block {
+    Paragraph(String),
+    Heading(usize, String),
+    Code { lang: String, text: String },
+    HtmlBlock,
+    Rule,
+    Quote(Vec<Block>),
+    List { ordered: bool, start: usize, tight: bool, items: Vec<Vec<Block>> },
+    Table { aligns: Vec<u8>, header: Vec<String>, rows: Vec<Vec<String>> },
+}
+
+fn is_blank(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b' ' && b[i] != b'\t' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn leading_spaces(line: &str) -> usize {
+    let b = line.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b' ' {
+            n += 1;
+            i += 1;
+        } else if b[i] == b'\t' {
+            n += 4 - (n % 4);
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    n
+}
+
+fn strip_n_spaces(line: &str, n: usize) -> String {
+    let b = line.as_bytes();
+    let mut i = 0;
+    let mut removed = 0;
+    while i < b.len() && removed < n {
+        if b[i] == b' ' {
+            i += 1;
+            removed += 1;
+        } else if b[i] == b'\t' {
+            let width = 4 - (removed % 4);
+            i += 1;
+            removed += width;
+        } else {
+            break;
+        }
+    }
+    html::bytes_to_string(b[i..].to_vec())
+}
+
+fn strip_up_to(line: &str, max: usize) -> String {
+    strip_n_spaces(line, max)
+}
+
+fn slice_str(text: &str, start: usize, end: usize) -> &str {
+    match std::str::from_utf8(&text.as_bytes()[start..end]) {
+        Ok(s) => s,
+        Err(_) => "",
+    }
+}
+
+fn trim_ascii(text: &str) -> &str {
+    url::trim_ascii(text)
+}
+
+fn trim_start_ascii(text: &str) -> &str {
+    let b = text.as_bytes();
+    let mut start = 0;
+    while start < b.len() && (b[start] == b' ' || b[start] == b'\t') {
+        start += 1;
+    }
+    slice_str(text, start, b.len())
+}
+
+fn parse_fence_open(line: &str) -> Option<(u8, usize, String)> {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return None;
+    }
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < ind && i < b.len() {
+        i += 1;
+    }
+    if i >= b.len() {
+        return None;
+    }
+    let ch = b[i];
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let mut n = 0;
+    while i + n < b.len() && b[i + n] == ch {
+        n += 1;
+    }
+    if n < 3 {
+        return None;
+    }
+    let info = slice_str(line, i + n, b.len());
+    if ch == b'`' {
+        let mut k = 0;
+        while k < info.len() {
+            if info.as_bytes()[k] == b'`' {
+                return None;
+            }
+            k += 1;
+        }
+    }
+    Some((ch, n, trim_ascii(info).to_string()))
+}
+
+fn is_fence_close(line: &str, ch: u8, open_len: usize) -> bool {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return false;
+    }
+    let b = line.as_bytes();
+    // 跳过前导空白找到 fence 起点
+    let mut start = 0;
+    while start < b.len() && (b[start] == b' ' || b[start] == b'\t') {
+        start += 1;
+    }
+    let mut n = 0;
+    while start + n < b.len() && b[start + n] == ch {
+        n += 1;
+    }
+    if n < open_len {
+        return false;
+    }
+    let mut k = start + n;
+    while k < b.len() {
+        if b[k] != b' ' && b[k] != b'\t' {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+fn first_word(info: &str) -> String {
+    let b = info.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i] != b' ' && b[i] != b'\t' {
+        i += 1;
+    }
+    slice_str(info, 0, i).to_string()
+}
+
+fn parse_atx(line: &str) -> Option<(usize, String)> {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return None;
+    }
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    let mut hashes = 0;
+    while i + hashes < b.len() && b[i + hashes] == b'#' {
+        hashes += 1;
+    }
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let after = i + hashes;
+    if after < b.len() && b[after] != b' ' && b[after] != b'\t' {
+        return None;
+    }
+    let mut content = trim_ascii(slice_str(line, after, b.len())).to_string();
+    let cb = content.as_bytes();
+    let mut end = cb.len();
+    while end > 0 && cb[end - 1] == b'#' {
+        end -= 1;
+    }
+    if end < cb.len() {
+        if end == 0 {
+            content = String::new();
+        } else if cb[end - 1] == b' ' || cb[end - 1] == b'\t' {
+            content = trim_ascii(slice_str(&content, 0, end)).to_string();
+        }
+    }
+    Some((hashes, content))
+}
+
+fn is_thematic_break(line: &str) -> bool {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return false;
+    }
+    let b = line.as_bytes();
+    let mut ch = 0u8;
+    let mut count = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b' ' || c == b'\t' {
+            i += 1;
+            continue;
+        }
+        if c != b'-' && c != b'*' && c != b'_' {
+            return false;
+        }
+        if ch == 0 {
+            ch = c;
+        } else if c != ch {
+            return false;
+        }
+        count += 1;
+        i += 1;
+    }
+    count >= 3
+}
+
+fn is_quote_line(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    let mut spaces = 0;
+    while i < b.len() && b[i] == b' ' && spaces < 4 {
+        i += 1;
+        spaces += 1;
+    }
+    if spaces > 3 || i >= b.len() {
+        return false;
+    }
+    b[i] == b'>'
+}
+
+fn strip_quote_marker(line: &str) -> String {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i] == b' ' && i < 3 {
+        i += 1;
+    }
+    // 跳过 '>'
+    if i < b.len() && b[i] == b'>' {
+        i += 1;
+    }
+    if i < b.len() && b[i] == b' ' {
+        i += 1;
+    }
+    html::bytes_to_string(b[i..].to_vec())
+}
+
+fn is_setext_underline(line: &str) -> Option<usize> {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return None;
+    }
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() {
+        return None;
+    }
+    let ch = b[i];
+    if ch != b'=' && ch != b'-' {
+        return None;
+    }
+    let mut n = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == ch {
+            n += 1;
+        } else if c == b' ' || c == b'\t' {
+            // ok
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    if n == 0 {
+        None
+    } else if ch == b'=' {
+        Some(1)
+    } else {
+        Some(2)
+    }
+}
+
+// ---------- HTML 块 ----------
+
+fn html_block_kind(line: &str) -> Option<u8> {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return None;
+    }
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() || b[i] != b'<' {
+        return None;
+    }
+    i += 1;
+    if i >= b.len() {
+        return None;
+    }
+    let rest = slice_str(line, i, b.len());
+    if starts_with(rest, "!--") {
+        return Some(2);
+    }
+    if starts_with(rest, "?") {
+        return Some(3);
+    }
+    if starts_with(rest, "![CDATA[") {
+        return Some(4);
+    }
+    if rest.as_bytes()[0] == b'!' {
+        return Some(5);
+    }
+    // 标签名（可带 /）
+    let mut j = i;
+    if b[j] == b'/' {
+        j += 1;
+    }
+    let name_start = j;
+    while j < b.len() && is_alpha_num_dash(b[j]) {
+        j += 1;
+    }
+    if j == name_start {
+        return None;
+    }
+    let name = ascii_lower(slice_str(line, name_start, j));
+    let after = if j < b.len() { b[j] } else { 0 };
+    if name == "script" || name == "pre" || name == "style" || name == "textarea" {
+        if after == 0 || after == b' ' || after == b'\t' || after == b'>' {
+            return Some(1);
+        }
+    }
+    if is_block_tag(&name) {
+        if after == 0 || after == b' ' || after == b'\t' || after == b'>' {
+            return Some(6);
+        }
+    }
+    None
+}
+
+fn looks_complete_tag(line: &str, lt: usize) -> bool {
+    let b = line.as_bytes();
+    let mut i = lt;
+    while i < b.len() {
+        if b[i] == b'>' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_alpha_num_dash(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-'
+}
+
+fn is_block_tag(name: &str) -> bool {
+    let tags = [
+        "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption",
+        "center", "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt",
+        "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2",
+        "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link",
+        "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param",
+        "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title",
+        "tr", "track", "ul",
+    ];
+    let mut i = 0;
+    while i < tags.len() {
+        if tags[i] == name {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn starts_with(s: &str, p: &str) -> bool {
+    let a = s.as_bytes();
+    let b = p.as_bytes();
+    if b.len() > a.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn ascii_lower(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c >= b'A' && c <= b'Z' {
+            out.push(c + 32);
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    html::bytes_to_string(out)
+}
+
+fn contains_sub(haystack: &str, needle: &str) -> bool {
+    let h = ascii_lower(haystack);
+    let n = ascii_lower(needle);
+    let hb = h.as_bytes();
+    let nb = n.as_bytes();
+    if nb.len() == 0 {
+        return true;
+    }
+    if nb.len() > hb.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i + nb.len() <= hb.len() {
+        let mut k = 0;
+        while k < nb.len() && hb[i + k] == nb[k] {
+            k += 1;
+        }
+        if k == nb.len() {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn html_block_end(lines: &[String], start: usize, kind: u8) -> usize {
+    // 返回 HTML 块之后的下标
+    let mut j = start;
+    if kind == 2 {
+        while j < lines.len() {
+            let l = &lines[j];
+            j += 1;
+            if contains_sub(l, "-->") {
+                break;
+            }
+        }
+        return j;
+    }
+    if kind == 1 {
+        let endtags = ["</script>", "</pre>", "</style>", "</textarea>"];
+        // 按起始标签决定结束标签；简化：任一结束标签出现即停
+        let first = ascii_lower(&lines[start]);
+        let mut which = 0;
+        if contains_sub(&first, "<pre") {
+            which = 1;
+        } else if contains_sub(&first, "<style") {
+            which = 2;
+        } else if contains_sub(&first, "<textarea") {
+            which = 3;
+        }
+        while j < lines.len() {
+            let l = &lines[j];
+            j += 1;
+            if contains_sub(l, endtags[which]) {
+                break;
+            }
+        }
+        return j;
+    }
+    if kind == 3 {
+        while j < lines.len() {
+            let l = &lines[j];
+            j += 1;
+            if contains_sub(l, "?>") {
+                break;
+            }
+        }
+        return j;
+    }
+    if kind == 4 {
+        while j < lines.len() {
+            let l = &lines[j];
+            j += 1;
+            if contains_sub(l, "]]>") {
+                break;
+            }
+        }
+        return j;
+    }
+    if kind == 5 {
+        while j < lines.len() {
+            let l = &lines[j];
+            j += 1;
+            if contains_sub(l, ">") {
+                break;
+            }
+        }
+        return j;
+    }
+    // kind 6: 空行结束
+    while j < lines.len() {
+        if is_blank(&lines[j]) {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
+// ---------- 列表 ----------
+
+struct ListMarker {
+    ordered: bool,
+    bullet: u8,
+    start_num: usize,
+    content_indent: usize,
+    content: String,
+}
+
+fn parse_list_marker(line: &str) -> Option<ListMarker> {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return None;
+    }
+    let b = line.as_bytes();
+    let mut i = 0;
+    // 跳过前导空白（按字节，最多 3 个空格）
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() {
+        return None;
+    }
+    let c = b[i];
+    if c == b'-' || c == b'+' || c == b'*' {
+        let after = i + 1;
+        if after < b.len() && b[after] != b' ' && b[after] != b'\t' {
+            return None;
+        }
+        // 若整行是分割线（例如 "---"），交给 thematic break
+        if is_thematic_break(line) {
+            return None;
+        }
+        let mut spaces = 0;
+        let mut k = after;
+        while k < b.len() && (b[k] == b' ' || b[k] == b'\t') {
+            spaces += 1;
+            k += 1;
+        }
+        let marker_end = after - 1; // 第 ind 列的标记符位置
+        let mut content_indent = ind + (after - i) + spaces;
+        let mut content_start = k;
+        if k >= b.len() {
+            content_indent = ind + 2;
+            content_start = k;
+        } else if spaces > 4 {
+            content_indent = ind + (after - i) + 1;
+            content_start = after + 1;
+        }
+        let _ = marker_end;
+        Some(ListMarker {
+            ordered: false,
+            bullet: c,
+            start_num: 1,
+            content_indent: content_indent,
+            content: trim_ascii(slice_str(line, content_start, b.len())).to_string(),
+        })
+    } else if c >= b'0' && c <= b'9' {
+        let mut k = i;
+        let mut digits = 0;
+        let mut num = 0;
+        while k < b.len() && b[k] >= b'0' && b[k] <= b'9' && digits < 9 {
+            num = num * 10 + (b[k] - b'0') as usize;
+            digits += 1;
+            k += 1;
+        }
+        if digits == 0 || k >= b.len() {
+            return None;
+        }
+        let delim = b[k];
+        if delim != b'.' && delim != b')' {
+            return None;
+        }
+        let after = k + 1;
+        if after < b.len() && b[after] != b' ' && b[after] != b'\t' {
+            return None;
+        }
+        let mut spaces = 0;
+        let mut p = after;
+        while p < b.len() && (b[p] == b' ' || b[p] == b'\t') {
+            spaces += 1;
+            p += 1;
+        }
+        let mut content_indent = ind + (after - i) + spaces;
+        let mut content_start = p;
+        if p >= b.len() {
+            content_indent = ind + (after - i) + 1;
+            content_start = p;
+        } else if spaces > 4 {
+            content_indent = ind + (after - i) + 1;
+            content_start = after + 1;
+        }
+        Some(ListMarker {
+            ordered: true,
+            bullet: delim,
+            start_num: num,
+            content_indent: content_indent,
+            content: trim_ascii(slice_str(line, content_start, b.len())).to_string(),
+        })
+    } else {
+        None
+    }
+}
+
+fn parse_list(lines: &[String], start: usize, first: ListMarker, ctx: &mut Ctx) -> (Block, usize) {
+    let ordered = first.ordered;
+    let bullet = first.bullet;
+    let start_num = first.start_num;
+    let mut items: Vec<Vec<Block>> = Vec::new();
+    let mut loose = false;
+    let mut cursor = start;
+    let mut first_item = true;
+    let mut first_content_indent = first.content_indent;
+
+    loop {
+        if cursor >= lines.len() {
+            break;
+        }
+        let m = if first_item {
+            ListMarker {
+                ordered: first.ordered,
+                bullet: first.bullet,
+                start_num: first.start_num,
+                content_indent: first.content_indent,
+                content: first.content.clone(),
+            }
+        } else {
+            match parse_list_marker(&lines[cursor]) {
+                Some(mm) => {
+                    if mm.ordered != ordered || mm.bullet != bullet {
+                        break;
+                    }
+                    mm
+                }
+                None => break,
+            }
+        };
+        if first_item {
+            first_content_indent = m.content_indent;
+        } else if m.content_indent != first_content_indent {
+            // 同一列表内容缩进可以不同（CommonMark 允许），继续按当前项缩进处理
+        }
+        let content_indent = m.content_indent;
+        let mut raw: Vec<String> = Vec::new();
+        raw.push(m.content.clone());
+        let mut j = cursor + 1;
+        let mut inner_blank = false;
+        while j < lines.len() {
+            let lj = &lines[j];
+            if is_blank(lj) {
+                let mut k = j;
+                while k < lines.len() && is_blank(&lines[k]) {
+                    k += 1;
+                }
+                // 看空行后面是否还有本项内容
+                if k < lines.len() {
+                    let ind2 = leading_spaces(&lines[k]);
+                    let next_is_item = match parse_list_marker(&lines[k]) {
+                        Some(mm) => mm.ordered == ordered && mm.bullet == bullet && ind2 <= 3,
+                        None => false,
+                    };
+                    if ind2 >= content_indent && !next_is_item {
+                        // 项内空行后还有缩进内容
+                        inner_blank = true;
+                        raw.push(String::new());
+                        j = k;
+                        continue;
+                    }
+                    if next_is_item {
+                        // 项与项之间有空行 → 松散
+                        loose = true;
+                        j = k;
+                        break;
+                    }
+                }
+                j = k;
+                break;
+            }
+            let ind = leading_spaces(lj);
+            if ind >= content_indent {
+                raw.push(strip_n_spaces(lj, content_indent));
+                j += 1;
+                continue;
+            }
+            // 同级下一项？
+            if let Some(mm) = parse_list_marker(lj) {
+                if mm.ordered == ordered && mm.bullet == bullet {
+                    break;
+                }
+                break;
+            }
+            if !starts_block_interrupt(lj) && raw.len() > 0 && !is_blank(&raw[raw.len() - 1]) {
+                raw.push(trim_start_ascii(lj).to_string());
+                j += 1;
+                continue;
+            }
+            break;
+        }
+        // 去掉尾部空行
+        while raw.len() > 0 && is_blank(&raw[raw.len() - 1]) {
+            raw.pop();
+        }
+        let item_blocks = parse_blocks(&raw, ctx);
+        if inner_blank && item_blocks.len() > 1 {
+            loose = true;
+        }
+        items.push(item_blocks);
+        cursor = j;
+        first_item = false;
+    }
+    let block = Block::List {
+        ordered: ordered,
+        start: start_num,
+        tight: !loose,
+        items: items,
+    };
+    (block, cursor)
+}
+
+fn starts_block_interrupt(line: &str) -> bool {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return false;
+    }
+    if parse_fence_open(line).is_some() {
+        return true;
+    }
+    if parse_atx(line).is_some() {
+        return true;
+    }
+    if is_thematic_break(line) {
+        return true;
+    }
+    if is_quote_line(line) {
+        return true;
+    }
+    if let Some(m) = parse_list_marker(line) {
+        if !m.ordered || m.start_num == 1 {
+            return true;
+        }
+    }
+    if let Some(kind) = html_block_kind(line) {
+        if kind != 7 {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------- 定义 / 脚注 / 表格 ----------
+
+fn parse_definition(line: &str, ctx: &mut Ctx) -> Option<usize> {
+    let ind = leading_spaces(line);
+    if ind > 3 {
+        return None;
+    }
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() || b[i] != b'[' {
+        return None;
+    }
+    // 找 "]:"（不跨行，跳过转义）
+    let mut k = i + 1;
+    let mut close = 0;
+    let mut found = false;
+    while k < b.len() {
+        if b[k] == b'\\' && k + 1 < b.len() {
+            k += 2;
+            continue;
+        }
+        if b[k] == b']' {
+            close = k;
+            found = true;
+            break;
+        }
+        k += 1;
+    }
+    if !found || close + 1 >= b.len() || b[close + 1] != b':' {
+        return None;
+    }
+    if close == i + 1 {
+        return None;
+    }
+    let label = slice_str(line, i + 1, close).to_string();
+    // 脚注 [^label]:
+    if label.as_bytes()[0] == b'^' {
+        let flabel = slice_str(line, i + 2, close).to_string();
+        if flabel.len() == 0 {
+            return None;
+        }
+        let rest_start = close + 2;
+        let text = trim_ascii(slice_str(line, rest_start, b.len())).to_string();
+        ctx.add_footnote(&flabel, text);
+        return Some(1);
+    }
+    // 链接引用定义 [label]: dest "title"
+    let mut p = close + 2;
+    while p < b.len() && (b[p] == b' ' || b[p] == b'\t') {
+        p += 1;
+    }
+    if p >= b.len() {
+        return None;
+    }
+    let parsed = parse_ref_dest(line, p)?;
+    ctx.add_ref(&label, parsed.0, parsed.1);
+    Some(1)
+}
+
+/// 解析引用定义的 dest 与可选 title，要求剩余只有空白。
+fn parse_ref_dest(line: &str, start: usize) -> Option<(String, String)> {
+    let b = line.as_bytes();
+    let mut i = start;
+    let mut url_bytes: Vec<u8> = Vec::new();
+    if b[i] == b'<' {
+        i += 1;
+        let mut closed = false;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                url_bytes.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b[i] == b'>' {
+                closed = true;
+                i += 1;
+                break;
+            }
+            if b[i] == b'\n' {
+                return None;
+            }
+            url_bytes.push(b[i]);
+            i += 1;
+        }
+        if !closed {
+            return None;
+        }
+    } else {
+        while i < b.len() && b[i] != b' ' && b[i] != b'\t' {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                url_bytes.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            url_bytes.push(b[i]);
+            i += 1;
+        }
+    }
+    if url_bytes.len() == 0 {
+        return None;
+    }
+    let url = html::bytes_to_string(url_bytes);
+    let ws_start = i;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    let mut title = String::new();
+    if i < b.len() && (b[i] == b'"' || b[i] == b'\'' || b[i] == b'(') {
+        if i == ws_start {
+            return None;
+        }
+        let opener = b[i];
+        let closer = if opener == b'(' { b')' } else { opener };
+        i += 1;
+        let mut tb: Vec<u8> = Vec::new();
+        let mut closed = false;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                tb.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b[i] == closer {
+                closed = true;
+                i += 1;
+                break;
+            }
+            tb.push(b[i]);
+            i += 1;
+        }
+        if !closed {
+            return None;
+        }
+        title = html::bytes_to_string(tb);
+    }
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i != b.len() {
+        return None;
+    }
+    Some((url, title))
+}
+
+fn split_table_cells(line: &str) -> Vec<String> {
+    let mut s = trim_ascii(line).to_string();
+    if starts_with(&s, "|") {
+        s = html::bytes_to_string(s.as_bytes()[1..].to_vec());
+    }
+    // 末尾的未转义 | 去掉
+    let sb = s.as_bytes();
+    if sb.len() > 0 && sb[sb.len() - 1] == b'|' {
+        let mut bs = 0;
+        let mut k = sb.len() - 1;
+        while k > 0 && sb[k - 1] == b'\\' {
+            bs += 1;
+            k -= 1;
+        }
+        if bs % 2 == 0 {
+            s = html::bytes_to_string(sb[0..sb.len() - 1].to_vec());
+        }
+    }
+    let b = s.as_bytes();
+    let mut cells: Vec<String> = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'|' {
+            cur.push(b'|');
+            i += 2;
+            continue;
+        }
+        if b[i] == b'|' {
+            cells.push(trim_ascii(&html::bytes_to_string(cur.clone())).to_string());
+            cur.clear();
+            i += 1;
+            continue;
+        }
+        cur.push(b[i]);
+        i += 1;
+    }
+    cells.push(trim_ascii(&html::bytes_to_string(cur)).to_string());
+    cells
+}
+
+fn parse_delimiter_row(line: &str) -> Option<Vec<u8>> {
+    if !contains_pipe(line) {
+        return None;
+    }
+    let cells = split_table_cells(line);
+    if cells.len() == 0 {
+        return None;
+    }
+    let mut aligns: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < cells.len() {
+        let c = cells[i].as_bytes();
+        if c.len() == 0 {
+            return None;
+        }
+        let mut left = false;
+        let mut right = false;
+        let mut a = 0;
+        let mut e = c.len();
+        if c[a] == b':' {
+            left = true;
+            a += 1;
+        }
+        if e > a && c[e - 1] == b':' {
+            right = true;
+            e -= 1;
+        }
+        if e <= a {
+            return None;
+        }
+        let mut k = a;
+        while k < e {
+            if c[k] != b'-' {
+                return None;
+            }
+            k += 1;
+        }
+        let align = if left && right { 2 } else if left { 1 } else if right { 3 } else { 0 };
+        aligns.push(align);
+        i += 1;
+    }
+    Some(aligns)
+}
+
+fn contains_pipe(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'|' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// ---------- 块解析主循环 ----------
+
+fn parse_blocks(lines: &[String], ctx: &mut Ctx) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = &lines[i];
+        if is_blank(line) {
+            i += 1;
+            continue;
+        }
+        let indent = leading_spaces(line);
+
+        if indent <= 3 {
+            // 1) 围栏代码
+            if let Some((ch, flen, info)) = parse_fence_open(line) {
+                let mut j = i + 1;
+                let mut content = String::new();
+                while j < lines.len() {
+                    if is_fence_close(&lines[j], ch, flen) {
+                        j += 1;
+                        break;
+                    }
+                    let stripped = strip_up_to(&lines[j], indent);
+                    content.push_str(&stripped);
+                    content.push('\n');
+                    j += 1;
+                }
+                blocks.push(Block::Code { lang: first_word(&info), text: content });
+                i = j;
+                continue;
+            }
+            // 2) ATX 标题
+            if let Some((level, text)) = parse_atx(line) {
+                blocks.push(Block::Heading(level, text));
+                i += 1;
+                continue;
+            }
+            // 3) 分割线
+            if is_thematic_break(line) {
+                blocks.push(Block::Rule);
+                i += 1;
+                continue;
+            }
+            // 4) 引用
+            if is_quote_line(line) {
+                let mut inner: Vec<String> = Vec::new();
+                let mut j = i;
+                while j < lines.len() {
+                    let l = &lines[j];
+                    if is_blank(l) {
+                        break;
+                    }
+                    if is_quote_line(l) {
+                        inner.push(strip_quote_marker(l));
+                        j += 1;
+                        continue;
+                    }
+                    if starts_block_interrupt(l) {
+                        break;
+                    }
+                    // 惰性续行
+                    inner.push(l.clone());
+                    j += 1;
+                }
+                let child = parse_blocks(&inner, ctx);
+                blocks.push(Block::Quote(child));
+                i = j;
+                continue;
+            }
+            // 5) 列表
+            if let Some(marker) = parse_list_marker(line) {
+                let (block, next) = parse_list(lines, i, marker, ctx);
+                blocks.push(block);
+                i = next;
+                continue;
+            }
+        }
+
+        // 6) HTML 块
+        if let Some(kind) = html_block_kind(line) {
+            let end = html_block_end(lines, i, kind);
+            blocks.push(Block::HtmlBlock);
+            i = end;
+            continue;
+        }
+
+        // 7) 缩进代码
+        if indent >= 4 {
+            let mut content = String::new();
+            let mut j = i;
+            let mut pending_blanks = 0usize;
+            while j < lines.len() {
+                let l = &lines[j];
+                if is_blank(l) {
+                    pending_blanks += 1;
+                    j += 1;
+                    continue;
+                }
+                if leading_spaces(l) >= 4 {
+                    let mut k = 0;
+                    while k < pending_blanks {
+                        content.push('\n');
+                        k += 1;
+                    }
+                    pending_blanks = 0;
+                    content.push_str(&strip_n_spaces(l, 4));
+                    content.push('\n');
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(Block::Code { lang: String::new(), text: content });
+            i = j;
+            continue;
+        }
+
+        // 8) 引用定义 / 脚注定义
+        if indent <= 3 {
+            if let Some(used) = parse_definition(line, ctx) {
+                i += used;
+                if starts_footnote_def(line) {
+                    // 脚注定义可带缩进 >= 4 的续行
+                    let mut j = i;
+                    let mut extra = String::new();
+                    while j < lines.len() && !is_blank(&lines[j]) && leading_spaces(&lines[j]) >= 4 {
+                        extra.push('\n');
+                        extra.push_str(&strip_n_spaces(&lines[j], 4));
+                        j += 1;
+                    }
+                    if extra.len() > 0 {
+                        merge_last_footnote(ctx, &extra);
+                        i = j;
+                    }
+                }
+                continue;
+            }
+        }
+
+        // 9) 表格（当前行 + 分隔行）
+        if contains_pipe(line) && i + 1 < lines.len() {
+            if let Some(aligns) = parse_delimiter_row(&lines[i + 1]) {
+                let header = split_table_cells(line);
+                if header.len() == aligns.len() {
+                    let mut rows: Vec<Vec<String>> = Vec::new();
+                    let mut j = i + 2;
+                    while j < lines.len() {
+                        if is_blank(&lines[j]) || !contains_pipe(&lines[j]) {
+                            break;
+                        }
+                        let mut cells = split_table_cells(&lines[j]);
+                        while cells.len() < header.len() {
+                            cells.push(String::new());
+                        }
+                        if cells.len() > header.len() {
+                            cells.truncate(header.len());
+                        }
+                        rows.push(cells);
+                        j += 1;
+                    }
+                    blocks.push(Block::Table { aligns: aligns, header: header, rows: rows });
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
+        // 10) Setext 标题（单行）
+        if i + 1 < lines.len() {
+            if let Some(level) = is_setext_underline(&lines[i + 1]) {
+                blocks.push(Block::Heading(level, trim_ascii(line).to_string()));
+                i += 2;
+                continue;
+            }
+        }
+
+        // 11) 段落
+        let mut para: Vec<String> = Vec::new();
+        let mut j = i;
+        let mut made_heading = false;
+        while j < lines.len() {
+            let l = &lines[j];
+            if is_blank(l) {
+                break;
+            }
+            if j > i {
+                if let Some(level) = is_setext_underline(l) {
+                    let text = join_lines(&para);
+                    blocks.push(Block::Heading(level, text));
+                    j += 1;
+                    made_heading = true;
+                    break;
+                }
+                if starts_block_interrupt(l) {
+                    break;
+                }
+            }
+            para.push(trim_start_ascii(l).to_string());
+            j += 1;
+        }
+        if !made_heading {
+            blocks.push(Block::Paragraph(join_lines(&para)));
+        }
+        i = j;
+    }
+    blocks
+}
+
+fn join_lines(lines: &[String]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&lines[i]);
+        i += 1;
+    }
+    out
+}
+
+fn starts_footnote_def(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i] == b' ' {
+        i += 1;
+    }
+    i + 1 < b.len() && b[i] == b'[' && b[i + 1] == b'^'
+}
+
+fn merge_last_footnote(ctx: &mut Ctx, extra: &str) {
+    if ctx.footnotes.len() == 0 {
+        return;
+    }
+    let last = ctx.footnotes.len() - 1;
+    let mut text = ctx.footnotes[last].text.clone();
+    text.push_str(extra);
+    ctx.footnotes[last].text = text;
+}
+
+// ---------- 渲染 ----------
+
+fn render_block(block: &Block, ctx: &mut Ctx, out: &mut String, tight: bool, prefix: Option<&str>) {
+    match block {
+        Block::Paragraph(text) => {
+            if tight {
+                if let Some(p) = prefix {
+                    out.push_str(p);
+                }
+                out.push_str(&render_inline(text, ctx));
+            } else {
+                out.push_str("<p>");
+                if let Some(p) = prefix {
+                    out.push_str(p);
+                }
+                out.push_str(&render_inline(text, ctx));
+                out.push_str("</p>\n");
+            }
+        }
+        Block::Heading(level, text) => {
+            out.push_str("<h");
+            out.push_str(&level.to_string());
+            out.push('>');
+            out.push_str(&render_inline(text, ctx));
+            out.push_str("</h");
+            out.push_str(&level.to_string());
+            out.push_str(">\n");
+        }
+        Block::Code { lang, text } => {
+            out.push_str("<pre><code");
+            if lang.len() > 0 {
+                out.push_str(" class=\"language-");
+                out.push_str(&html::escape_attr(lang));
+                out.push('"');
+            }
+            out.push('>');
+            out.push_str(&html::escape_text(text));
+            out.push_str("</code></pre>\n");
+        }
+        Block::HtmlBlock => {
+            out.push_str("<!-- raw HTML omitted -->\n");
+        }
+        Block::Rule => {
+            out.push_str("<hr />\n");
+        }
+        Block::Quote(child) => {
+            out.push_str("<blockquote>\n");
+            let mut i = 0;
+            while i < child.len() {
+                render_block(&child[i], ctx, out, false, None);
+                i += 1;
+            }
+            out.push_str("</blockquote>\n");
+        }
+        Block::List { ordered, start, tight, items } => {
+            render_list(*ordered, *start, *tight, items, ctx, out);
+        }
+        Block::Table { aligns, header, rows } => {
+            render_table(aligns, header, rows, ctx, out);
+        }
+    }
+}
+
+fn render_list(ordered: bool, start: usize, tight: bool, items: &[Vec<Block>], ctx: &mut Ctx, out: &mut String) {
+    if ordered {
+        out.push_str("<ol");
+        if start != 1 {
+            out.push_str(" start=\"");
+            out.push_str(&start.to_string());
+            out.push('"');
+        }
+        out.push_str(">\n");
+    } else {
+        out.push_str("<ul>\n");
+    }
+    let mut i = 0;
+    while i < items.len() {
+        let item = &items[i];
+        // 首段的任务列表标记
+        let mut prefix: Option<String> = None;
+        let mut rest0: Option<String> = None;
+        if item.len() > 0 {
+            if let Block::Paragraph(t) = &item[0] {
+                if let Some((cb, rest)) = task_marker(t) {
+                    prefix = Some(cb);
+                    rest0 = Some(rest);
+                }
+            }
+        }
+        if tight {
+            out.push_str("<li>");
+            let mut k = 0;
+            while k < item.len() {
+                if k == 0 && rest0.is_some() {
+                    if let Some(p) = &prefix {
+                        out.push_str(p);
+                    }
+                    out.push_str(&render_inline(&rest0.clone().unwrap_or_default(), ctx));
+                    if k + 1 < item.len() {
+                        out.push('\n');
+                    }
+                } else {
+                    render_block(&item[k], ctx, out, true, None);
+                    if k + 1 < item.len() {
+                        out.push('\n');
+                    }
+                }
+                k += 1;
+            }
+            out.push_str("</li>\n");
+        } else {
+            out.push_str("<li>\n");
+            let mut k = 0;
+            while k < item.len() {
+                if k == 0 && rest0.is_some() {
+                    out.push_str("<p>");
+                    if let Some(p) = &prefix {
+                        out.push_str(p);
+                    }
+                    out.push_str(&render_inline(&rest0.clone().unwrap_or_default(), ctx));
+                    out.push_str("</p>\n");
+                } else {
+                    render_block(&item[k], ctx, out, false, None);
+                }
+                k += 1;
+            }
+            out.push_str("</li>\n");
+        }
+        i += 1;
+    }
+    if ordered {
+        out.push_str("</ol>\n");
+    } else {
+        out.push_str("</ul>\n");
+    }
+}
+
+fn task_marker(text: &str) -> Option<(String, String)> {
+    let b = text.as_bytes();
+    if b.len() < 4 || b[0] != b'[' || b[2] != b']' || b[3] != b' ' {
+        return None;
+    }
+    let checked = match b[1] {
+        b' ' => "false",
+        b'x' | b'X' => "true",
+        _ => return None,
+    };
+    let mut cb = String::from("<input type=\"checkbox\"");
+    if checked == "true" {
+        cb.push_str(" checked=\"\"");
+    }
+    cb.push_str(" disabled=\"\" /> ");
+    let rest = html::bytes_to_string(b[4..].to_vec());
+    Some((cb, rest))
+}
+
+fn align_attr(a: u8) -> &'static str {
+    match a {
+        1 => " align=\"left\"",
+        2 => " align=\"center\"",
+        3 => " align=\"right\"",
+        _ => "",
+    }
+}
+
+fn render_table(aligns: &[u8], header: &[String], rows: &[Vec<String>], ctx: &mut Ctx, out: &mut String) {
+    out.push_str("<table>\n<thead>\n<tr>\n");
+    let mut i = 0;
+    while i < header.len() {
+        out.push_str("<th");
+        out.push_str(align_attr(aligns[i]));
+        out.push('>');
+        out.push_str(&render_inline(&header[i], ctx));
+        out.push_str("</th>\n");
+        i += 1;
+    }
+    out.push_str("</tr>\n</thead>\n");
+    if rows.len() > 0 {
+        out.push_str("<tbody>\n");
+        let mut r = 0;
+        while r < rows.len() {
+            out.push_str("<tr>\n");
+            let mut c = 0;
+            while c < header.len() {
+                out.push_str("<td");
+                out.push_str(align_attr(aligns[c]));
+                out.push('>');
+                if c < rows[r].len() {
+                    out.push_str(&render_inline(&rows[r][c], ctx));
+                }
+                out.push_str("</td>\n");
+                c += 1;
+            }
+            out.push_str("</tr>\n");
+            r += 1;
+        }
+        out.push_str("</tbody>\n");
+    }
+    out.push_str("</table>\n");
+}
+
+fn render_footnotes(ctx: &mut Ctx, out: &mut String) {
+    if ctx.footnote_order.len() == 0 {
+        return;
+    }
+    out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+    let mut i = 0;
+    while i < ctx.footnote_order.len() {
+        let idx = ctx.footnote_order[i];
+        let num = i + 1;
+        let label = ctx.footnotes[idx].label.clone();
+        let text = ctx.footnotes[idx].text.clone();
+        let id = url::encode_path(&label);
+        out.push_str("<li id=\"fn-");
+        out.push_str(&id);
+        out.push_str("\">\n<p>");
+        out.push_str(&render_inline(&text, ctx));
+        out.push_str(" <a href=\"#fnref-");
+        out.push_str(&id);
+        out.push_str("\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"");
+        out.push_str(&num.to_string());
+        out.push_str("\" aria-label=\"Back to reference ");
+        out.push_str(&num.to_string());
+        out.push_str("\">↩</a></p>\n</li>\n");
+        i += 1;
+    }
+    out.push_str("</ol>\n</section>\n");
+}

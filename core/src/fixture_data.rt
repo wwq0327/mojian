@@ -1,0 +1,85 @@
+//! 内嵌金样：语料与 comrak 1.4.0 导出的预期 HTML，由 tests/fixtures 生成（勿手改）。
+
+pub struct Fixture {
+    pub name: &'static str,
+    pub md: &'static str,
+    pub html: &'static str,
+}
+
+pub const FIXTURES: [Fixture; 15] = [
+    Fixture {
+        name: "01_basic",
+        md: include_str!("fixtures/corpus/01_basic.md"),
+        html: include_str!("fixtures/golden/01_basic.html"),
+    },
+    Fixture {
+        name: "02_emphasis",
+        md: include_str!("fixtures/corpus/02_emphasis.md"),
+        html: include_str!("fixtures/golden/02_emphasis.html"),
+    },
+    Fixture {
+        name: "03_lists",
+        md: include_str!("fixtures/corpus/03_lists.md"),
+        html: include_str!("fixtures/golden/03_lists.html"),
+    },
+    Fixture {
+        name: "04_tasklist",
+        md: include_str!("fixtures/corpus/04_tasklist.md"),
+        html: include_str!("fixtures/golden/04_tasklist.html"),
+    },
+    Fixture {
+        name: "05_quote_code",
+        md: include_str!("fixtures/corpus/05_quote_code.md"),
+        html: include_str!("fixtures/golden/05_quote_code.html"),
+    },
+    Fixture {
+        name: "06_table",
+        md: include_str!("fixtures/corpus/06_table.md"),
+        html: include_str!("fixtures/golden/06_table.html"),
+    },
+    Fixture {
+        name: "07_links",
+        md: include_str!("fixtures/corpus/07_links.md"),
+        html: include_str!("fixtures/golden/07_links.html"),
+    },
+    Fixture {
+        name: "08_raw_html",
+        md: include_str!("fixtures/corpus/08_raw_html.md"),
+        html: include_str!("fixtures/golden/08_raw_html.html"),
+    },
+    Fixture {
+        name: "09_images",
+        md: include_str!("fixtures/corpus/09_images.md"),
+        html: include_str!("fixtures/golden/09_images.html"),
+    },
+    Fixture {
+        name: "10_footnotes",
+        md: include_str!("fixtures/corpus/10_footnotes.md"),
+        html: include_str!("fixtures/golden/10_footnotes.html"),
+    },
+    Fixture {
+        name: "11_breaks_entities",
+        md: include_str!("fixtures/corpus/11_breaks_entities.md"),
+        html: include_str!("fixtures/golden/11_breaks_entities.html"),
+    },
+    Fixture {
+        name: "12_nested",
+        md: include_str!("fixtures/corpus/12_nested.md"),
+        html: include_str!("fixtures/golden/12_nested.html"),
+    },
+    Fixture {
+        name: "13_headings_extra",
+        md: include_str!("fixtures/corpus/13_headings_extra.md"),
+        html: include_str!("fixtures/golden/13_headings_extra.html"),
+    },
+    Fixture {
+        name: "14_strike_task_inline",
+        md: include_str!("fixtures/corpus/14_strike_task_inline.md"),
+        html: include_str!("fixtures/golden/14_strike_task_inline.html"),
+    },
+    Fixture {
+        name: "15_demo",
+        md: include_str!("fixtures/corpus/15_demo.md"),
+        html: include_str!("fixtures/golden/15_demo.html"),
+    },
+];

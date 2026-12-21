@@ -1,0 +1,57 @@
+//! 无脚本页面：外壳 + 正文 / 提示 / 错误三种内容，全部在 Rattle 侧拼好。
+
+use crate::ui_assets::{GITHUB_CSS, SHELL_HTML};
+
+fn replace_all(template: &str, token: &str, value: &str) -> String {
+    let mut out = String::with_capacity(template.len() + value.len());
+    let mut rest = template;
+    let mut guard = 0;
+    loop {
+        if guard > 16 {
+            out.push_str(rest);
+            break;
+        }
+        match rest.find(token) {
+            Some(index) => {
+                out.push_str(&rest[..index]);
+                out.push_str(value);
+                rest = &rest[index + token.len()..];
+                guard += 1;
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn shell(body: &str) -> String {
+    let with_css = replace_all(SHELL_HTML, "{{MOJIAN_CSS}}", GITHUB_CSS);
+    replace_all(&with_css, "{{MOJIAN_BODY}}", body)
+}
+
+/// 渲染后的 Markdown 正文。
+pub fn doc_page(rendered_html: &str) -> String {
+    let mut body = String::from("<article class=\"markdown-body\">");
+    body.push_str(rendered_html);
+    body.push_str("</article>");
+    shell(&body)
+}
+
+/// 没有参数时的引导页。
+pub fn hint_page() -> String {
+    let body = "<p id=\"hint\">把 .md 文件拖进这个窗口，或者在终端运行 <code>mojian 文件.md</code></p>";
+    shell(body)
+}
+
+/// 打不开文件时的错误页；路径与错误信息都经过 HTML 转义。
+pub fn error_page(path: &str, message: &str) -> String {
+    let mut body = String::from("<p id=\"err\">打不开 ");
+    body.push_str(&mojian_core::html::escape_text(path));
+    body.push('：');
+    body.push_str(&mojian_core::html::escape_text(message));
+    body.push_str("</p>");
+    shell(&body)
+}

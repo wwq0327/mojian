@@ -1,0 +1,47 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# GTK3 / WebKitGTK 平台薄壳。系统头文件目录较特殊（pkg-config 给出 /usr/lib 下的
+# 多架构 include 目录），用 genrule 直接调 gcc 与 pkg-config 编译成静态库，
+# 再以 cc_import 交给 Rattle 的 cc_deps 链接。
+genrule(
+    name = "build_gtk_shim",
+    srcs = ["gtk_shim.c", "gtk_shim.h"],
+    outs = ["libgtk_shim.a"],
+    cmd = "gcc -std=gnu11 -O2 -fPIC -c $(location gtk_shim.c) -o $(@D)/gtk_shim.o " +
+          "$$(pkg-config --cflags webkit2gtk-4.1 gtk+-3.0) && " +
+          "ar rcs $@ $(@D)/gtk_shim.o",
+    tags = ["manual"],
+)
+
+cc_import(
+    name = "gtk_shim_prebuilt",
+    static_library = ":libgtk_shim.a",
+    hdrs = ["gtk_shim.h"],
+)
+
+cc_library(
+    name = "gtk_shim",
+    deps = [":gtk_shim_prebuilt"],
+    linkopts = [
+        "-lwebkit2gtk-4.1",
+        "-lsoup-3.0",
+        "-ljavascriptcoregtk-4.1",
+        "-lgtk-3",
+        "-lgdk-3",
+        "-lpangocairo-1.0",
+        "-lcairo-gobject",
+        "-lgdk_pixbuf-2.0",
+        "-latk-1.0",
+        "-lpango-1.0",
+        "-lcairo",
+        "-lharfbuzz",
+        "-lgio-2.0",
+        "-lgobject-2.0",
+        "-lgmodule-2.0",
+        "-lglib-2.0",
+        "-lz",
+        "-pthread",
+    ],
+    visibility = ["//visibility:public"],
+)

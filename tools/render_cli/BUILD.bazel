@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# 开发用：把 Markdown 文件渲染到标准输出（不随产品发布）。
+rattle_binary(
+    name = "render_cli",
+    deps = [
+        "//core:mojian_core",
+        "@rattle//library/std",
+    ],
+)

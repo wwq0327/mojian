@@ -2,7 +2,7 @@
 """把一张透明底的图标原图裁切、缩放成项目要用的 icon.png（纯标准库）。
 
 用法：python3 scripts/install_icon.py <透明底 PNG> [输出目录]
-默认输出 src-tauri/icons/
+默认输出 assets/icons/
 
 做法：按 alpha 找出主体包围盒，裁成方形并留一圈边，再做面积加权的下采样
 （预乘 alpha，避免透明边缘发灰），输出 icon.png（128）与 icon-512.png（512）。
@@ -183,7 +183,7 @@ def main():
     if len(sys.argv) < 2:
         raise SystemExit("用法：python3 scripts/install_icon.py <透明底 PNG> [输出目录]")
     src = Path(sys.argv[1])
-    out = Path(sys.argv[2] if len(sys.argv) > 2 else "src-tauri/icons")
+    out = Path(sys.argv[2] if len(sys.argv) > 2 else "assets/icons")
     out.mkdir(parents=True, exist_ok=True)
 
     width, height, bpp, px = read_png(src)

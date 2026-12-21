@@ -1,0 +1,20 @@
+//! 命令行参数：第一个不带 '-' 的参数当作要预览的 Markdown 文件。
+
+pub fn pick_initial<I: Iterator<Item = String>>(args: I) -> Option<String> {
+    let mut it = args;
+    let _ = it.next();
+    loop {
+        match it.next() {
+            Some(arg) => {
+                if !arg.starts_with('-') {
+                    return Some(arg);
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+pub fn initial_path() -> Option<String> {
+    pick_initial(std::env::args())
+}

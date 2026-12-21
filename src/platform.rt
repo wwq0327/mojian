@@ -1,0 +1,154 @@
+//! C 薄壳（platform/gtk_shim.c）的 FFI 声明与安全封装。
+//!
+//! 约定：壳不做业务、不回调 Rattle；GTK 信号只入队，Rattle 在主循环里轮询。
+
+pub const EVENT_NONE: i32 = 0;
+pub const EVENT_OPEN_PATH: i32 = 1;
+pub const EVENT_PRINT: i32 = 2;
+pub const EVENT_CLOSE: i32 = 3;
+pub const EVENT_TICK: i32 = 4;
+
+pub const EVENT_PATH_CAP: usize = 4096;
+
+#[repr(C)]
+pub struct MojEvent {
+    pub tag: i32,
+    pub path_len: i32,
+    pub path: [u8; EVENT_PATH_CAP],
+}
+
+impl MojEvent {
+    pub fn empty() -> MojEvent {
+        MojEvent {
+            tag: EVENT_NONE,
+            path_len: 0,
+            path: [0u8; EVENT_PATH_CAP],
+        }
+    }
+}
+
+#[repr(C)]
+pub struct MojWindowState {
+    pub width: f64,
+    pub height: f64,
+    pub x: f64,
+    pub y: f64,
+    pub maximized: i32,
+    pub has_position: i32,
+    pub delta_width: f64,
+    pub delta_height: f64,
+    pub normal_width: f64,
+    pub normal_height: f64,
+    pub normal_x: f64,
+    pub normal_y: f64,
+}
+
+impl MojWindowState {
+    pub fn empty() -> MojWindowState {
+        MojWindowState {
+            width: 0.0,
+            height: 0.0,
+            x: 0.0,
+            y: 0.0,
+            maximized: 0,
+            has_position: 0,
+            delta_width: 0.0,
+            delta_height: 0.0,
+            normal_width: 0.0,
+            normal_height: 0.0,
+            normal_x: 0.0,
+            normal_y: 0.0,
+        }
+    }
+}
+
+unsafe extern "C" {
+    safe fn shim_init() -> i32;
+    safe fn shim_create_window(w: f64, h: f64, has_pos: i32, x: f64, y: f64, maximized: i32);
+    safe fn shim_wait_event(out: *mut MojEvent) -> i32;
+    safe fn shim_set_title(title: *const u8, len: usize);
+    safe fn shim_load_html(html: *const u8, html_len: usize, base_uri: *const u8, base_len: usize);
+    safe fn shim_print_dialog();
+    safe fn shim_get_window_state(out: *mut MojWindowState);
+    safe fn shim_set_window_size(w: f64, h: f64);
+    safe fn shim_screen_count() -> i32;
+    safe fn shim_screen_geometry(index: i32, x: *mut f64, y: *mut f64, w: *mut f64, h: *mut f64) -> i32;
+    safe fn shim_schedule_tick(ms: i32);
+    safe fn shim_quit();
+}
+
+pub fn init() -> bool {
+    shim_init() == 0
+}
+
+pub fn create_window(width: f64, height: f64, has_pos: bool, x: f64, y: f64, maximized: bool) {
+    shim_create_window(
+        width,
+        height,
+        if has_pos { 1 } else { 0 },
+        x,
+        y,
+        if maximized { 1 } else { 0 },
+    );
+}
+
+pub fn set_title(title: &str) {
+    shim_set_title(title.as_ptr(), title.len());
+}
+
+pub fn load_html(html: &str, base_uri: &str) {
+    shim_load_html(html.as_ptr(), html.len(), base_uri.as_ptr(), base_uri.len());
+}
+
+pub fn print_dialog() {
+    shim_print_dialog();
+}
+
+pub fn wait_event(ev: &mut MojEvent) -> bool {
+    shim_wait_event(ev) != 0
+}
+
+pub fn event_path(ev: &MojEvent) -> Option<String> {
+    if ev.path_len <= 0 {
+        return None;
+    }
+    let len = ev.path_len as usize;
+    if len > EVENT_PATH_CAP {
+        return None;
+    }
+    match String::from_utf8(ev.path[..len].to_vec()) {
+        Ok(text) => Some(text),
+        Err(_) => None,
+    }
+}
+
+pub fn get_window_state() -> MojWindowState {
+    let mut out = MojWindowState::empty();
+    shim_get_window_state(&mut out);
+    out
+}
+
+pub fn set_window_size(width: f64, height: f64) {
+    shim_set_window_size(width, height);
+}
+
+pub fn screen_count() -> i32 {
+    shim_screen_count()
+}
+
+pub fn screen_geometry(index: i32) -> Option<(f64, f64, f64, f64)> {
+    let (mut x, mut y, mut w, mut h) = (0.0, 0.0, 0.0, 0.0);
+    if shim_screen_geometry(index, &mut x, &mut y, &mut w, &mut h) != 0 {
+        Some((x, y, w, h))
+    } else {
+        None
+    }
+}
+
+pub fn schedule_tick(ms: i32) {
+    shim_schedule_tick(ms);
+}
+
+pub fn quit() {
+    shim_quit();
+}

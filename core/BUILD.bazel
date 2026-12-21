@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# mojian_core：纯逻辑核心（渲染、文档、状态），不碰 FFI。
+rattle_library(
+    name = "mojian_core",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+
+rattle_test(
+    name = "mojian_core_test",
+    size = "medium",
+    crate = ":mojian_core",
+)

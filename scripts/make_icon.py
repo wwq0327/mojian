@@ -2,7 +2,7 @@
 """生成 mojian 的应用图标（128x128 RGBA PNG），只用标准库，不依赖 Pillow。
 
 用法：python3 scripts/make_icon.py [输出路径]
-默认输出 src-tauri/icons/icon.png
+默认输出 assets/icons/icon.png
 """
 import struct
 import sys
@@ -38,7 +38,7 @@ def chunk(tag, data):
 
 
 def main():
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "src-tauri/icons/icon.png")
+    out = Path(sys.argv[1] if len(sys.argv) > 1 else "assets/icons/icon.png")
     out.parent.mkdir(parents=True, exist_ok=True)
     raw = bytearray()
     for y in range(SIZE):

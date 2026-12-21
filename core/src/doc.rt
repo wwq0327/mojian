@@ -1,0 +1,85 @@
+//! 读 Markdown 文件，校验大小与编码，组装成可渲染的文档结构。
+//! 错误文案与原 Rust 实现逐字一致。
+
+use crate::render;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 单个文档的大小上限，超限直接拒绝，避免一次性渲染卡死窗口。
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+pub struct Doc {
+    pub path: String,
+    pub title: String,
+    pub html: String,
+}
+
+pub enum DocError {
+    Io(String),
+    NotUtf8,
+    TooLarge(u64),
+}
+
+impl DocError {
+    pub fn message(&self) -> String {
+        match self {
+            DocError::Io(e) => {
+                let mut s = String::from("读取失败：");
+                s.push_str(e);
+                s
+            }
+            DocError::NotUtf8 => String::from("文件不是 UTF-8 编码，无法预览"),
+            DocError::TooLarge(n) => {
+                let mut s = String::from("文件过大：");
+                s.push_str(&n.to_string());
+                s.push_str(" 字节，上限 ");
+                s.push_str(&MAX_BYTES.to_string());
+                s.push_str(" 字节");
+                s
+            }
+        }
+    }
+}
+
+pub fn load(path: &str) -> Result<Doc, DocError> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => return Err(DocError::Io(format!("{}", e))),
+    };
+    if meta.len() > MAX_BYTES {
+        return Err(DocError::TooLarge(meta.len()));
+    }
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return Err(DocError::Io(format!("{}", e))),
+    };
+    let markdown = match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => return Err(DocError::NotUtf8),
+    };
+    let title = match Path::new(path).file_name() {
+        Some(n) => String::from(n.to_string_lossy()),
+        None => path.to_string(),
+    };
+    let absolute = match std::path::absolute(Path::new(path)) {
+        Ok(p) => p,
+        Err(_) => PathBuf::from(path),
+    };
+    let base = match absolute.as_path().parent() {
+        Some(p) => String::from(p.to_string_lossy()),
+        None => String::new(),
+    };
+    let html = render::to_html_with_base(&markdown, &base);
+    Ok(Doc {
+        path: path.to_string(),
+        title: title,
+        html: html,
+    })
+}
+
+fn slice_str(text: &str, start: usize, end: usize) -> &str {
+    match std::str::from_utf8(&text.as_bytes()[start..end]) {
+        Ok(s) => s,
+        Err(_) => "",
+    }
+}

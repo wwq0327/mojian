@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# 墨见主程序：Rattle 外壳 + C 薄壳（GTK3/WebKitGTK）。
+# C 壳通过 extern "C" 调用，故 proved = False（M5 只证纯逻辑核心）。
+rattle_binary(
+    name = "mojian",
+    root = "main.rt",
+    srcs = glob(["*.rt"]),
+    cc_deps = ["//platform:gtk_shim"],
+    proved = False,
+    deps = [
+        "//core:mojian_core",
+        "@rattle//library/std",
+    ],
+)

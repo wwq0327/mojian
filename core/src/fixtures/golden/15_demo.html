@@ -1,0 +1,68 @@
+<h1>墨见 · 预览与打印示例</h1>
+<p>这是一份用来检查渲染效果的示例文档：标题、表格、任务列表、代码块、引用、图片、脚注都在里面。</p>
+<h2>一、基础排版</h2>
+<p><strong>加粗</strong>、<em>斜体</em>、<del>删除线</del>、<code>行内代码</code>，以及一个自动链接 <a href="https://tauri.app">https://tauri.app</a>。</p>
+<blockquote>
+<p>引用块：好的排版是让人忘记排版的存在。</p>
+<p>—— 排版笔记</p>
+</blockquote>
+<h2>二、表格</h2>
+<table>
+<thead>
+<tr>
+<th>功能</th>
+<th>状态</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>预览</td>
+<td>已完成</td>
+<td>GitHub 风格</td>
+</tr>
+<tr>
+<td>打印</td>
+<td>已完成</td>
+<td>Ctrl+P</td>
+</tr>
+<tr>
+<td>编辑</td>
+<td>不做</td>
+<td>一期不做</td>
+</tr>
+</tbody>
+</table>
+<h2>三、任务列表</h2>
+<ul>
+<li><input type="checkbox" checked="" disabled="" /> 渲染核心</li>
+<li><input type="checkbox" checked="" disabled="" /> 读文件与命令</li>
+<li><input type="checkbox" checked="" disabled="" /> 前端预览</li>
+<li><input type="checkbox" disabled="" /> 打包体积再压一压</li>
+</ul>
+<h2>四、代码块</h2>
+<pre><code class="language-rust">fn main() {
+    let name = &quot;墨见&quot;;
+    println!(&quot;你好，{name}&quot;);
+}
+</code></pre>
+<h2>五、图片</h2>
+<p>本地图片（相对路径，放在同一目录）：</p>
+<p><img src="file:///base/../src-tauri/icons/icon.png" alt="应用图标" /></p>
+<h2>六、脚注</h2>
+<p>带脚注的一句话<sup class="footnote-ref"><a href="#fn-1" id="fnref-1" data-footnote-ref>1</a></sup>。</p>
+<h2>七、分页检查</h2>
+<p>下面重复若干段落，用来在打印预览里看分页是否正常。</p>
+<p>第一段：纸面阅读和屏幕阅读不一样。屏幕上我们习惯滚动，纸面上我们习惯翻页。预览器的价值，就是把&quot;写完的东西&quot;变成&quot;能打印的东西&quot;，中间不插入任何编辑动作。</p>
+<p>第二段：极简不是功能少，是每个功能都刚好够用。预览、打印，两个按钮，一件心事。</p>
+<p>第三段：中文排版最容易出问题的是标点与加粗的组合，例如 <strong>&quot;这样加粗&quot;</strong> 与 <strong>（这样加粗）</strong>，以及全角引号里的强调。</p>
+<p>第四段：如果你在打印预览里看到这一页被切开，说明分页规则还需要调。</p>
+<p>第五段：再来一段，把页面撑到第三页。</p>
+<p>第六段：最后一段。</p>
+<section class="footnotes" data-footnotes>
+<ol>
+<li id="fn-1">
+<p>脚注内容会排在文末。 <a href="#fnref-1" class="footnote-backref" data-footnote-backref data-footnote-backref-idx="1" aria-label="Back to reference 1">↩</a></p>
+</li>
+</ol>
+</section>

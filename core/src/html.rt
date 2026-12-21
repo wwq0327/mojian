@@ -1,0 +1,86 @@
+//! HTML 文本/属性转义，规则与 comrak 1.4.0 的输出一致：& < > " 转实体，单引号不转。
+
+pub fn escape_text(text: &str) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'&' {
+            out.extend_from_slice(b"&amp;");
+        } else if b == b'<' {
+            out.extend_from_slice(b"&lt;");
+        } else if b == b'>' {
+            out.extend_from_slice(b"&gt;");
+        } else if b == b'"' {
+            out.extend_from_slice(b"&quot;");
+        } else {
+            out.push(b);
+        }
+        i += 1;
+    }
+    bytes_to_string(out)
+}
+
+/// 用于 class="..."、title="..." 等属性里的转义：与正文同样处理。
+pub fn escape_attr(text: &str) -> String {
+    escape_text(text)
+}
+
+/// href/src 属性里的 URL 转义：保留已百分号编码的地址，转义 & " < >，
+/// 非 ASCII 与空白等按字节百分号编码（与 comrak 的 escape_href 口径一致）。
+pub fn escape_href(url: &str) -> String {
+    let hex = b"0123456789ABCDEF";
+    let bytes = url.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(url.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'&' {
+            out.extend_from_slice(b"&amp;");
+        } else if is_href_safe(b) {
+            out.push(b);
+        } else {
+            out.push(b'%');
+            out.push(hex[(b >> 4) as usize]);
+            out.push(hex[(b & 15) as usize]);
+        }
+        i += 1;
+    }
+    bytes_to_string(out)
+}
+
+fn is_href_safe(b: u8) -> bool {
+    (b >= b'A' && b <= b'Z')
+        || (b >= b'a' && b <= b'z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'-'
+        || b == b'_'
+        || b == b'.'
+        || b == b'~'
+        || b == b'!'
+        || b == b'*'
+        || b == b'\''
+        || b == b'('
+        || b == b')'
+        || b == b';'
+        || b == b':'
+        || b == b'@'
+        || b == b'='
+        || b == b'+'
+        || b == b'$'
+        || b == b','
+        || b == b'/'
+        || b == b'?'
+        || b == b'#'
+        || b == b'['
+        || b == b']'
+        || b == b'%'
+}
+
+pub fn bytes_to_string(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => String::new(),
+    }
+}

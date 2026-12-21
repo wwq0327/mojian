@@ -1,0 +1,323 @@
+//! 从原 Rust 测试逐项移植：渲染 11、文档 5、状态 8，外加 15 份 comrak 金样比对。
+
+use crate::doc::{self, DocError, MAX_BYTES};
+use crate::fixture_data;
+use crate::render;
+use crate::state::{self, WindowState};
+use std::fs;
+
+fn must(cond: bool, what: &str) {
+    if !cond {
+        panic!("{}", what);
+    }
+}
+
+fn has(text: &str, needle: &str, what: &str) {
+    if !text.contains(needle) {
+        panic!("{}：{}", what, text);
+    }
+}
+
+fn temp_dir(tag: &str) -> String {
+    let base = std::env::temp_dir();
+    let base_s = String::from(base.as_path().to_string_lossy());
+    let dir = format!("{}/mojian-test-{}", base_s, tag);
+    match fs::create_dir_all(dir.as_str()) {
+        Ok(()) => dir,
+        Err(_) => panic!("建临时目录失败：{}", dir),
+    }
+}
+
+fn state_of(
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+    maximized: bool,
+    delta_width: f64,
+    delta_height: f64,
+) -> WindowState {
+    WindowState {
+        width: width,
+        height: height,
+        x: x,
+        y: y,
+        maximized: maximized,
+        delta_width: delta_width,
+        delta_height: delta_height,
+    }
+}
+
+// ---------------- render ----------------
+
+#[test]
+fn table_and_strikethrough_render() {
+    let html = render::to_html("| a | b |\n|---|---|\n| 1 | 2 |\n\n~~gone~~\n");
+    has(&html, "<table>", "表格未渲染");
+    has(&html, "<th>a</th>", "表头缺失");
+    has(&html, "<del>gone</del>", "删除线未渲染");
+}
+
+#[test]
+fn task_list_renders_checkbox() {
+    let html = render::to_html("- [x] 做完了\n- [ ] 没做\n");
+    has(&html, "type=\"checkbox\"", "任务列表未渲染");
+    has(&html, "checked", "已完成项缺少 checked");
+}
+
+#[test]
+fn fenced_code_keeps_language_class() {
+    let html = render::to_html("```rust\nfn main() {}\n```\n");
+    has(&html, "<code class=\"language-rust\">", "代码块语言标记丢失");
+}
+
+#[test]
+fn raw_html_is_dropped() {
+    let html = render::to_html("<script>alert(1)</script>\n\n正常文字\n");
+    must(!html.contains("<script"), "原始 HTML 被放行");
+    has(&html, "正常文字", "正文丢失");
+}
+
+#[test]
+fn heading_has_no_id_anchor() {
+    let html = render::to_html("# 标题\n");
+    has(&html, "<h1>标题</h1>", "标题未渲染或带了 id");
+}
+
+#[test]
+fn local_images_become_file_urls() {
+    let html = render::to_html_with_base("![图](./a.png)\n", "/home/walt/docs");
+    has(&html, "src=\"file:///home/walt/docs/a.png\"", "本地图片地址未改写");
+}
+
+#[test]
+fn existing_escapes_are_not_double_encoded() {
+    let html = render::to_html_with_base("![图](./a%20b.png)\n", "/home/walt/docs");
+    has(&html, "src=\"file:///home/walt/docs/a%20b.png\"", "已有转义被重复编码");
+}
+
+#[test]
+fn spaces_in_angle_bracket_paths_are_encoded() {
+    let html = render::to_html_with_base("![图](<./a b.png>)\n", "/home/walt/docs");
+    has(&html, "src=\"file:///home/walt/docs/a%20b.png\"", "空格未编码");
+}
+
+#[test]
+fn non_ascii_paths_are_percent_encoded() {
+    let html = render::to_html_with_base("![图](./图片.png)\n", "/tmp");
+    has(&html, "src=\"file:///tmp/%E5%9B%BE%E7%89%87.png\"", "非 ASCII 路径未编码");
+}
+
+#[test]
+fn remote_images_are_untouched() {
+    let html = render::to_html_with_base("![图](https://example.com/a.png)\n", "/tmp");
+    has(&html, "src=\"https://example.com/a.png\"", "远程图片地址被改写");
+}
+
+#[test]
+fn root_paths_are_absolute() {
+    let html = render::to_html_with_base("![图](/srv/a.png)\n", "/tmp");
+    has(&html, "src=\"file:///srv/a.png\"", "根路径未按绝对路径处理");
+}
+
+#[test]
+fn golden_fixtures_match() {
+    let mut failures = String::new();
+    let mut i = 0;
+    while i < fixture_data::FIXTURES.len() {
+        let f = &fixture_data::FIXTURES[i];
+        let got = render::to_html_with_base(f.md, "/base");
+        if got.as_str() != f.html {
+            failures.push_str(f.name);
+            failures.push(' ');
+        }
+        i += 1;
+    }
+    must(failures.len() == 0, &failures);
+}
+
+// ---------------- doc ----------------
+
+#[test]
+fn load_reads_utf8_file_and_sets_title() {
+    let dir = temp_dir("utf8");
+    let path = format!("{}/测试文档.md", dir);
+    match fs::write(path.as_str(), "# 标题\n\n正文\n") {
+        Ok(()) => {}
+        Err(_) => panic!("写测试文件失败"),
+    }
+
+    match doc::load(path.as_str()) {
+        Ok(d) => {
+            must(d.title.as_str() == "测试文档.md", "标题应取文件名");
+            must(d.path.as_str() == path.as_str(), "文档路径应保留");
+            has(&d.html, "<h1>标题</h1>", "标题正文未渲染");
+            has(&d.html, "正文", "正文缺失");
+        }
+        Err(_) => panic!("读取应当成功"),
+    }
+}
+
+#[test]
+fn load_rejects_non_utf8() {
+    let dir = temp_dir("nonutf8");
+    let path = format!("{}/bad.md", dir);
+    match fs::write(path.as_str(), [0xffu8, 0xfe, 0x00, 0x41]) {
+        Ok(()) => {}
+        Err(_) => panic!("写测试文件失败"),
+    }
+
+    match doc::load(path.as_str()) {
+        Err(DocError::NotUtf8) => {}
+        _ => panic!("非 UTF-8 应当被拒绝"),
+    }
+}
+
+#[test]
+fn load_rejects_oversize() {
+    let dir = temp_dir("oversize");
+    let path = format!("{}/big.md", dir);
+    match fs::File::create(path.as_str()) {
+        Ok(f) => match f.set_len(MAX_BYTES + 1) {
+            Ok(()) => {}
+            Err(_) => panic!("造稀疏大文件失败"),
+        },
+        Err(_) => panic!("建文件失败"),
+    }
+
+    match doc::load(path.as_str()) {
+        Err(DocError::TooLarge(n)) => must(n == MAX_BYTES + 1, "超限大小应原样报告"),
+        _ => panic!("超大文件应当被拒绝"),
+    }
+}
+
+#[test]
+fn load_reports_missing_file() {
+    let dir = temp_dir("missing");
+    let path = format!("{}/不存在.md", dir);
+    let _ = fs::remove_file(path.as_str());
+
+    match doc::load(path.as_str()) {
+        Err(DocError::Io(_)) => {}
+        _ => panic!("不存在的文件应报 IO 错误"),
+    }
+}
+
+#[test]
+fn error_messages_are_readable() {
+    must(DocError::NotUtf8.message().contains("UTF-8"), "非 UTF-8 文案缺关键字");
+    must(DocError::TooLarge(42).message().contains("42"), "超大文案缺字节数");
+
+    let dir = temp_dir("msg");
+    let path = format!("{}/不存在.md", dir);
+    let _ = fs::remove_file(path.as_str());
+    match doc::load(path.as_str()) {
+        Err(e) => must(e.message().contains("读取失败"), "IO 错误文案应可读"),
+        Ok(_) => panic!("不存在的文件不应读成功"),
+    }
+}
+
+// ---------------- state ----------------
+
+fn temp_state_path(tag: &str) -> String {
+    let dir = temp_dir(&format!("state-{}", tag));
+    let _ = fs::remove_dir_all(dir.as_str());
+    match fs::create_dir_all(dir.as_str()) {
+        Ok(()) => format!("{}/window.json", dir),
+        Err(_) => panic!("建状态测试目录失败"),
+    }
+}
+
+#[test]
+fn roundtrip_through_json() {
+    let s = state_of(1280.0, 720.0, 120.0, 80.0, false, 52.0, 89.0);
+    let text = state::format_state(&s);
+    match state::parse_state(&text) {
+        Some(back) => must(back == s, "JSON 往返应一致"),
+        None => panic!("解析自家生成的 JSON 失败：{}", text),
+    }
+}
+
+#[test]
+fn old_config_without_delta_still_loads() {
+    let path = temp_state_path("legacy");
+    let legacy = "{\"width\":1000.0,\"height\":800.0,\"x\":0.0,\"y\":0.0,\"maximized\":false}";
+    match fs::write(path.as_str(), legacy) {
+        Ok(()) => {}
+        Err(_) => panic!("写旧配置失败"),
+    }
+
+    match state::load_from(path.as_str()) {
+        Some(s) => {
+            must(s.delta_width == 0.0 && s.delta_height == 0.0, "缺省 delta 应为 0");
+            must(s.width == 1000.0, "宽度应读出");
+        }
+        None => panic!("旧配置应当能读"),
+    }
+}
+
+#[test]
+fn insane_delta_is_rejected() {
+    must(!state_of(1000.0, 800.0, 0.0, 0.0, false, 0.0, 1.0e6).is_sane(), "超大 delta 应拒绝");
+}
+
+#[test]
+fn insane_values_are_rejected() {
+    must(WindowState::default().is_sane(), "默认状态应合法");
+    must(!state_of(0.0, 800.0, 0.0, 0.0, false, 0.0, 0.0).is_sane(), "宽度 0 应拒绝");
+    must(!state_of(1000.0, 10.0, 0.0, 0.0, false, 0.0, 0.0).is_sane(), "高度 10 应拒绝");
+    must(!state_of(1000.0, 800.0, 1.0e9, 0.0, false, 0.0, 0.0).is_sane(), "超大坐标应拒绝");
+}
+
+#[test]
+fn save_then_load_from_file() {
+    let path = temp_state_path("roundtrip");
+    let s = state_of(900.0, 640.0, -40.0, 24.0, true, 0.0, 89.0);
+
+    match state::save_to(path.as_str(), &s) {
+        Ok(()) => {}
+        Err(e) => panic!("保存失败：{}", e),
+    }
+
+    match state::load_from(path.as_str()) {
+        Some(back) => must(back == s, "存盘再读应一致"),
+        None => panic!("存盘后读不回来"),
+    }
+}
+
+#[test]
+fn missing_file_returns_none() {
+    let dir = temp_state_path("missing");
+    let path = format!("{}.nope.json", dir);
+    match state::load_from(path.as_str()) {
+        None => {}
+        Some(_) => panic!("缺文件应返回 None"),
+    }
+}
+
+#[test]
+fn garbage_file_returns_none() {
+    let path = temp_state_path("garbage");
+    match fs::write(path.as_str(), "{ 不是 JSON") {
+        Ok(()) => {}
+        Err(_) => panic!("写垃圾文件失败"),
+    }
+    match state::load_from(path.as_str()) {
+        None => {}
+        Some(_) => panic!("坏 JSON 应返回 None"),
+    }
+}
+
+#[test]
+fn insane_file_is_ignored() {
+    let path = temp_state_path("insane");
+    let text = "{\"width\":1.0,\"height\":1.0,\"x\":0.0,\"y\":0.0,\"maximized\":false}";
+    match fs::write(path.as_str(), text) {
+        Ok(()) => {}
+        Err(_) => panic!("写异常配置失败"),
+    }
+    match state::load_from(path.as_str()) {
+        None => {}
+        Some(_) => panic!("离谱尺寸应被忽略"),
+    }
+}

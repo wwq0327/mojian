@@ -2,7 +2,7 @@
 """生成墨见（mojian）的三款候选图标，只用标准库，不依赖 Pillow。
 
 用法：python3 scripts/make_icon_candidates.py [输出目录]
-默认输出 src-tauri/icons/candidates/
+默认输出 assets/icons/candidates/
 
 三款各打一个角度：
   ink-drop.png   「墨滴成行」——墨见之名：墨落纸上，文字成行（预览）
@@ -246,7 +246,7 @@ def comparison():
 
 
 def main():
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "src-tauri/icons/candidates")
+    out = Path(sys.argv[1] if len(sys.argv) > 1 else "assets/icons/candidates")
     out.mkdir(parents=True, exist_ok=True)
     for slug, name, build in ICONS:
         layers = build()

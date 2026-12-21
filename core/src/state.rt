@@ -1,0 +1,516 @@
+//! 窗口状态（大小、位置、是否最大化）的本地持久化。
+//!
+//! 存在 `$XDG_CONFIG_HOME/mojian/window.json`，默认即 `~/.config/mojian/window.json`。
+//! 文件格式与原 serde_json 输出一致，旧配置文件可直接读。
+
+use std::fs;
+
+const MIN_SIZE: f64 = 200.0;
+const MAX_SIZE: f64 = 20_000.0;
+const MAX_COORD: f64 = 100_000.0;
+const MAX_DELTA: f64 = 500.0;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct WindowState {
+    pub width: f64,
+    pub height: f64,
+    pub x: f64,
+    pub y: f64,
+    pub maximized: bool,
+    pub delta_width: f64,
+    pub delta_height: f64,
+}
+
+impl WindowState {
+    pub fn default() -> WindowState {
+        WindowState {
+            width: 1000.0,
+            height: 800.0,
+            x: 0.0,
+            y: 0.0,
+            maximized: false,
+            delta_width: 0.0,
+            delta_height: 0.0,
+        }
+    }
+
+    /// 尺寸或坐标离谱时判为无效。
+    pub fn is_sane(&self) -> bool {
+        in_range(self.width, MIN_SIZE, MAX_SIZE)
+            && in_range(self.height, MIN_SIZE, MAX_SIZE)
+            && abs_f64(self.x) <= MAX_COORD
+            && abs_f64(self.y) <= MAX_COORD
+            && abs_f64(self.delta_width) <= MAX_DELTA
+            && abs_f64(self.delta_height) <= MAX_DELTA
+    }
+}
+
+fn in_range(v: f64, low: f64, high: f64) -> bool {
+    v >= low && v <= high
+}
+
+fn abs_f64(v: f64) -> f64 {
+    if v < 0.0 {
+        -v
+    } else {
+        v
+    }
+}
+
+/// 配置文件路径；拿不到家目录时返回 None。
+pub fn config_path() -> Option<String> {
+    let base = match env_nonempty("XDG_CONFIG_HOME") {
+        Some(x) => {
+            if starts_with_slash(&x) {
+                Some(x)
+            } else {
+                home_default_config()
+            }
+        }
+        None => home_default_config(),
+    };
+    match base {
+        Some(base) => Some(join_path(&base, "mojian") + "/window.json"),
+        None => None,
+    }
+}
+
+fn home_default_config() -> Option<String> {
+    match env_nonempty("HOME") {
+        Some(home) => Some(join_path(&home, ".config")),
+        None => None,
+    }
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    match std::env::var_os(name) {
+        Some(v) => {
+            let s = String::from(v.to_string_lossy());
+            if s.len() == 0 {
+                None
+            } else {
+                Some(s)
+            }
+        }
+        None => None,
+    }
+}
+
+fn starts_with_slash(s: &str) -> bool {
+    s.as_bytes().len() > 0 && s.as_bytes()[0] == b'/'
+}
+
+fn join_path(base: &str, child: &str) -> String {
+    let mut out = base.to_string();
+    while out.as_bytes().len() > 1 && out.as_bytes()[out.as_bytes().len() - 1] == b'/' {
+        out.pop();
+    }
+    out.push('/');
+    out.push_str(child);
+    out
+}
+
+/// 读取上次保存的状态；文件不存在、损坏或数值离谱都返回 None。
+pub fn load() -> Option<WindowState> {
+    match config_path() {
+        Some(path) => load_from(&path),
+        None => None,
+    }
+}
+
+/// 把状态写入默认配置文件。
+pub fn save(state: &WindowState) -> Result<(), String> {
+    match config_path() {
+        Some(path) => save_to(&path, state),
+        None => Err(String::from("拿不到配置目录，无法保存窗口状态")),
+    }
+}
+
+pub fn load_from(path: &str) -> Option<WindowState> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return None,
+    };
+    let state = parse_state(&text)?;
+    if state.is_sane() {
+        Some(state)
+    } else {
+        None
+    }
+}
+
+pub fn save_to(path: &str, state: &WindowState) -> Result<(), String> {
+    let parent = parent_dir(path);
+    if parent.len() > 0 {
+        if let Err(e) = fs::create_dir_all(&parent) {
+            return Err(format!("{}", e));
+        }
+    }
+    let text = format_state(state);
+    match fs::write(path, text) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(format!("{}", e)),
+    }
+}
+
+fn parent_dir(path: &str) -> String {
+    let b = path.as_bytes();
+    let mut idx = b.len();
+    while idx > 0 && b[idx - 1] != b'/' {
+        idx -= 1;
+    }
+    if idx == 0 {
+        return String::from("");
+    }
+    if idx == 1 {
+        return String::from("/");
+    }
+    slice_str(path, 0, idx - 1).to_string()
+}
+
+// ---------- JSON 输出（对齐 serde_json::to_string_pretty） ----------
+
+pub fn format_state(state: &WindowState) -> String {
+    let mut out = String::from("{\n");
+    push_field_f64(&mut out, "width", state.width, true);
+    push_field_f64(&mut out, "height", state.height, true);
+    push_field_f64(&mut out, "x", state.x, true);
+    push_field_f64(&mut out, "y", state.y, true);
+    out.push_str("  \"maximized\": ");
+    if state.maximized {
+        out.push_str("true");
+    } else {
+        out.push_str("false");
+    }
+    out.push_str(",\n");
+    push_field_f64(&mut out, "delta_width", state.delta_width, true);
+    push_field_f64(&mut out, "delta_height", state.delta_height, false);
+    out.push_str("\n}");
+    out
+}
+
+fn push_field_f64(out: &mut String, name: &str, value: f64, comma: bool) {
+    out.push_str("  \"");
+    out.push_str(name);
+    out.push_str("\": ");
+    out.push_str(&format_f64(value));
+    if comma {
+        out.push(',');
+    }
+    out.push('\n');
+}
+
+/// 与 serde_json 的浮点输出一致：整数也带 ".0"，其余用最短往返表示。
+pub fn format_f64(value: f64) -> String {
+    let mut s = format!("{}", value);
+    let mut has_dot = false;
+    let mut has_exp = false;
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'.' {
+            has_dot = true;
+        }
+        if b[i] == b'e' || b[i] == b'E' {
+            has_exp = true;
+        }
+        i += 1;
+    }
+    if !has_dot && !has_exp {
+        s.push_str(".0");
+    }
+    s
+}
+
+// ---------- JSON 解析（只覆盖窗口状态这个扁平对象） ----------
+
+struct Parsed {
+    width: Option<f64>,
+    height: Option<f64>,
+    x: Option<f64>,
+    y: Option<f64>,
+    maximized: Option<bool>,
+    delta_width: Option<f64>,
+    delta_height: Option<f64>,
+}
+
+pub fn parse_state(text: &str) -> Option<WindowState> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    skip_ws(b, &mut i);
+    if i >= b.len() || b[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    let mut p = Parsed {
+        width: None,
+        height: None,
+        x: None,
+        y: None,
+        maximized: None,
+        delta_width: None,
+        delta_height: None,
+    };
+    let mut seen: Vec<String> = Vec::new();
+    skip_ws(b, &mut i);
+    if i < b.len() && b[i] == b'}' {
+        i += 1;
+    } else {
+        loop {
+            skip_ws(b, &mut i);
+            let key = parse_string(b, &mut i)?;
+            let mut k = 0;
+            while k < seen.len() {
+                if seen[k] == key {
+                    return None; // 重复字段
+                }
+                k += 1;
+            }
+            seen.push(key.clone());
+            skip_ws(b, &mut i);
+            if i >= b.len() || b[i] != b':' {
+                return None;
+            }
+            i += 1;
+            skip_ws(b, &mut i);
+            if key == "width" {
+                p.width = Some(parse_number(b, &mut i)?);
+            } else if key == "height" {
+                p.height = Some(parse_number(b, &mut i)?);
+            } else if key == "x" {
+                p.x = Some(parse_number(b, &mut i)?);
+            } else if key == "y" {
+                p.y = Some(parse_number(b, &mut i)?);
+            } else if key == "maximized" {
+                p.maximized = Some(parse_bool(b, &mut i)?);
+            } else if key == "delta_width" {
+                p.delta_width = Some(parse_number(b, &mut i)?);
+            } else if key == "delta_height" {
+                p.delta_height = Some(parse_number(b, &mut i)?);
+            } else {
+                skip_value(b, &mut i)?;
+            }
+            skip_ws(b, &mut i);
+            if i >= b.len() {
+                return None;
+            }
+            if b[i] == b',' {
+                i += 1;
+                continue;
+            }
+            if b[i] == b'}' {
+                i += 1;
+                break;
+            }
+            return None;
+        }
+    }
+    skip_ws(b, &mut i);
+    if i != b.len() {
+        return None;
+    }
+    Some(WindowState {
+        width: p.width?,
+        height: p.height?,
+        x: p.x?,
+        y: p.y?,
+        maximized: p.maximized?,
+        delta_width: match p.delta_width { Some(v) => v, None => 0.0 },
+        delta_height: match p.delta_height { Some(v) => v, None => 0.0 },
+    })
+}
+
+fn skip_ws(b: &[u8], i: &mut usize) {
+    while *i < b.len() {
+        let c = b[*i];
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn parse_string(b: &[u8], i: &mut usize) -> Option<String> {
+    if *i >= b.len() || b[*i] != b'"' {
+        return None;
+    }
+    *i += 1;
+    let mut out: Vec<u8> = Vec::new();
+    while *i < b.len() {
+        let c = b[*i];
+        if c == b'"' {
+            *i += 1;
+            return Some(crate::html::bytes_to_string(out));
+        }
+        if c == b'\\' {
+            *i += 1;
+            if *i >= b.len() {
+                return None;
+            }
+            let esc = b[*i];
+            *i += 1;
+            if esc == b'"' {
+                out.push(b'"');
+            } else if esc == b'\\' {
+                out.push(b'\\');
+            } else if esc == b'/' {
+                out.push(b'/');
+            } else if esc == b'b' {
+                out.push(8);
+            } else if esc == b'f' {
+                out.push(12);
+            } else if esc == b'n' {
+                out.push(b'\n');
+            } else if esc == b'r' {
+                out.push(b'\r');
+            } else if esc == b't' {
+                out.push(b'\t');
+            } else if esc == b'u' {
+                if *i + 4 > b.len() {
+                    return None;
+                }
+                let mut v: u32 = 0;
+                let mut k = 0;
+                while k < 4 {
+                    let h = hex_val(b[*i + k])?;
+                    v = v * 16 + h;
+                    k += 1;
+                }
+                *i += 4;
+                // 代理对
+                if v >= 0xD800 && v <= 0xDBFF {
+                    if *i + 6 <= b.len() && b[*i] == b'\\' && b[*i + 1] == b'u' {
+                        let mut v2: u32 = 0;
+                        let mut k2 = 0;
+                        while k2 < 4 {
+                            let h = hex_val(b[*i + 2 + k2])?;
+                            v2 = v2 * 16 + h;
+                            k2 += 1;
+                        }
+                        if v2 >= 0xDC00 && v2 <= 0xDFFF {
+                            *i += 6;
+                            v = 0x10000 + (v - 0xD800) * 0x400 + (v2 - 0xDC00);
+                        }
+                    }
+                }
+                let ch = match std::char::from_u32(v) {
+                    Some(c) => c,
+                    None => return None,
+                };
+                let mut s = String::new();
+                s.push(ch);
+                out.extend_from_slice(s.as_bytes());
+            } else {
+                return None;
+            }
+            continue;
+        }
+        if c < 0x20 {
+            return None;
+        }
+        out.push(c);
+        *i += 1;
+    }
+    None
+}
+
+fn hex_val(c: u8) -> Option<u32> {
+    if c >= b'0' && c <= b'9' {
+        Some((c - b'0') as u32)
+    } else if c >= b'a' && c <= b'f' {
+        Some((c - b'a' + 10) as u32)
+    } else if c >= b'A' && c <= b'F' {
+        Some((c - b'A' + 10) as u32)
+    } else {
+        None
+    }
+}
+
+fn parse_bool(b: &[u8], i: &mut usize) -> Option<bool> {
+    if *i + 4 <= b.len() && &b[*i..*i + 4] == b"true" {
+        *i += 4;
+        return Some(true);
+    }
+    if *i + 5 <= b.len() && &b[*i..*i + 5] == b"false" {
+        *i += 5;
+        return Some(false);
+    }
+    None
+}
+
+fn parse_number(b: &[u8], i: &mut usize) -> Option<f64> {
+    let start = *i;
+    if *i < b.len() && b[*i] == b'-' {
+        *i += 1;
+    }
+    let digits_start = *i;
+    while *i < b.len() && b[*i] >= b'0' && b[*i] <= b'9' {
+        *i += 1;
+    }
+    if *i == digits_start {
+        return None;
+    }
+    if *i < b.len() && b[*i] == b'.' {
+        *i += 1;
+        let frac_start = *i;
+        while *i < b.len() && b[*i] >= b'0' && b[*i] <= b'9' {
+            *i += 1;
+        }
+        if *i == frac_start {
+            return None;
+        }
+    }
+    if *i < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
+        *i += 1;
+        if *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') {
+            *i += 1;
+        }
+        let exp_start = *i;
+        while *i < b.len() && b[*i] >= b'0' && b[*i] <= b'9' {
+            *i += 1;
+        }
+        if *i == exp_start {
+            return None;
+        }
+    }
+    let token = crate::html::bytes_to_string(b[start..*i].to_vec());
+    match token.parse::<f64>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn skip_value(b: &[u8], i: &mut usize) -> Option<()> {
+    if *i >= b.len() {
+        return None;
+    }
+    let c = b[*i];
+    if c == b'"' {
+        let _ = parse_string(b, i)?;
+        return Some(());
+    }
+    if c == b't' || c == b'f' {
+        let _ = parse_bool(b, i)?;
+        return Some(());
+    }
+    if c == b'n' {
+        if *i + 4 <= b.len() && &b[*i..*i + 4] == b"null" {
+            *i += 4;
+            return Some(());
+        }
+        return None;
+    }
+    if c == b'-' || (c >= b'0' && c <= b'9') {
+        let _ = parse_number(b, i)?;
+        return Some(());
+    }
+    None
+}
+
+fn slice_str(text: &str, start: usize, end: usize) -> &str {
+    match std::str::from_utf8(&text.as_bytes()[start..end]) {
+        Ok(s) => s,
+        Err(_) => "",
+    }
+}

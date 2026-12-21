@@ -17,10 +17,10 @@ APPS_DIR="$HOME/.local/share/applications"
 ICON_ROOT="$HOME/.local/share/icons/hicolor"
 
 mkdir -p "$APPS_DIR" "$ICON_ROOT/128x128/apps" "$ICON_ROOT/512x512/apps"
-cp "$ROOT/src-tauri/icons/icon.png" "$ICON_ROOT/128x128/apps/mojian.png"
+cp "$ROOT/assets/icons/icon.png" "$ICON_ROOT/128x128/apps/mojian.png"
 # 512 尺寸给高分屏用；没有这个文件就只装 128
-if [ -f "$ROOT/src-tauri/icons/icon-512.png" ]; then
-  cp "$ROOT/src-tauri/icons/icon-512.png" "$ICON_ROOT/512x512/apps/mojian.png"
+if [ -f "$ROOT/assets/icons/icon-512.png" ]; then
+  cp "$ROOT/assets/icons/icon-512.png" "$ICON_ROOT/512x512/apps/mojian.png"
 fi
 
 cat > "$APPS_DIR/mojian.desktop" <<EOF

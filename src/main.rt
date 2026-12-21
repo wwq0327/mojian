@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+
+mod app;
+mod cli;
+mod page;
+mod platform;
+mod ui_assets;
+
+fn main() {
+    let initial = cli::initial_path();
+    app::run(initial);
+}

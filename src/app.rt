@@ -1,0 +1,319 @@
+//! 主事件循环：窗口几何、打开文档、打印、拖拽/按键事件、关闭落盘。
+
+use mojian_core::doc;
+use mojian_core::state::{self, WindowState};
+use mojian_core::url;
+use std::path::Path;
+
+use crate::page;
+use crate::platform;
+
+const MIN_W: f64 = 480.0;
+const MIN_H: f64 = 320.0;
+const SCREEN_MARGIN: f64 = 80.0;
+const SCREEN_FLOOR: f64 = 200.0;
+const POSITION_SLACK: f64 = 64.0;
+const TICK_MS: i32 = 60;
+
+fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+fn abs_f64(value: f64) -> f64 {
+    if value < 0.0 {
+        -value
+    } else {
+        value
+    }
+}
+
+fn max_screen() -> (f64, f64) {
+    let count = platform::screen_count();
+    let mut width = 0.0;
+    let mut height = 0.0;
+    let mut i = 0;
+    while i < count {
+        match platform::screen_geometry(i) {
+            Some((_x, _y, w, h)) => {
+                if w > width {
+                    width = w;
+                }
+                if h > height {
+                    height = h;
+                }
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    (width, height)
+}
+
+fn position_is_on_screen(x: f64, y: f64) -> bool {
+    let count = platform::screen_count();
+    let mut i = 0;
+    while i < count {
+        match platform::screen_geometry(i) {
+            Some((gx, gy, gw, gh)) => {
+                let left = gx - POSITION_SLACK;
+                let top = gy - POSITION_SLACK;
+                let right = gx + gw + POSITION_SLACK;
+                let bottom = gy + gh + POSITION_SLACK;
+                if x >= left && x <= right && y >= top && y <= bottom {
+                    return true;
+                }
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+struct Startup {
+    req_w: f64,
+    req_h: f64,
+    has_pos: bool,
+    x: f64,
+    y: f64,
+    maximized: bool,
+    has_target: bool,
+    target_w: f64,
+    target_h: f64,
+    state: WindowState,
+    delta_w: f64,
+    delta_h: f64,
+}
+
+fn plan_startup() -> Startup {
+    match state::load() {
+        Some(saved) => {
+            let (screen_w, screen_h) = max_screen();
+            let mut target_w = saved.width;
+            let mut target_h = saved.height;
+            if screen_w > SCREEN_MARGIN && screen_h > SCREEN_MARGIN {
+                target_w = min_f64(target_w, screen_w - SCREEN_MARGIN);
+                if target_w < SCREEN_FLOOR {
+                    target_w = SCREEN_FLOOR;
+                }
+                target_h = min_f64(target_h, screen_h - SCREEN_MARGIN);
+                if target_h < SCREEN_FLOOR {
+                    target_h = SCREEN_FLOOR;
+                }
+            }
+            let req_w = max_f64(target_w - saved.delta_width, MIN_W);
+            let req_h = max_f64(target_h - saved.delta_height, MIN_H);
+            let has_pos = !saved.maximized && position_is_on_screen(saved.x, saved.y);
+            Startup {
+                req_w: req_w,
+                req_h: req_h,
+                has_pos: has_pos,
+                x: saved.x,
+                y: saved.y,
+                maximized: saved.maximized,
+                has_target: true,
+                target_w: target_w,
+                target_h: target_h,
+                state: saved,
+                delta_w: saved.delta_width,
+                delta_h: saved.delta_height,
+            }
+        }
+        None => {
+            let default_state = WindowState::default();
+            Startup {
+                req_w: 1000.0,
+                req_h: 800.0,
+                has_pos: false,
+                x: 0.0,
+                y: 0.0,
+                maximized: false,
+                has_target: true,
+                target_w: 1000.0,
+                target_h: 800.0,
+                state: default_state,
+                delta_w: 0.0,
+                delta_h: 0.0,
+            }
+        }
+    }
+}
+
+struct Align {
+    active: bool,
+    has_target: bool,
+    requested_w: f64,
+    requested_h: f64,
+    target_w: f64,
+    target_h: f64,
+    rounds_left: i32,
+}
+
+fn alignment_tick(align: &mut Align, delta_w: &mut f64, delta_h: &mut f64) {
+    if !align.active {
+        return;
+    }
+    let snap = platform::get_window_state();
+    if snap.maximized != 0 {
+        align.active = false;
+        return;
+    }
+    let dw = snap.width - align.requested_w;
+    let dh = snap.height - align.requested_h;
+    *delta_w = dw;
+    *delta_h = dh;
+    if align.has_target {
+        if abs_f64(snap.width - align.target_w) <= 1.0
+            && abs_f64(snap.height - align.target_h) <= 1.0
+        {
+            align.active = false;
+            return;
+        }
+        let next_w = max_f64(align.target_w - dw, MIN_W);
+        let next_h = max_f64(align.target_h - dh, MIN_H);
+        if abs_f64(next_w - align.requested_w) < 0.5 && abs_f64(next_h - align.requested_h) < 0.5 {
+            align.active = false;
+            return;
+        }
+        platform::set_window_size(next_w, next_h);
+        align.requested_w = next_w;
+        align.requested_h = next_h;
+    }
+    align.rounds_left -= 1;
+    if align.rounds_left <= 0 {
+        align.active = false;
+        return;
+    }
+    platform::schedule_tick(TICK_MS);
+}
+
+fn save_on_close(initial_state: WindowState, delta_w: f64, delta_h: f64) {
+    let snap = platform::get_window_state();
+    let mut st = initial_state;
+    if snap.maximized != 0 {
+        st.maximized = true;
+        if snap.normal_width > 0.0 && snap.normal_height > 0.0 {
+            st.width = snap.normal_width;
+            st.height = snap.normal_height;
+        }
+        if snap.has_position != 0 {
+            st.x = snap.normal_x;
+            st.y = snap.normal_y;
+        }
+    } else {
+        st.maximized = false;
+        st.width = snap.width;
+        st.height = snap.height;
+        if snap.has_position != 0 {
+            st.x = snap.x;
+            st.y = snap.y;
+        }
+    }
+    st.delta_width = delta_w;
+    st.delta_height = delta_h;
+    if st.is_sane() {
+        if let Err(_) = state::save(&st) {}
+    }
+}
+
+fn base_uri_for(path: &str) -> String {
+    let abs = match std::path::absolute(Path::new(path)) {
+        Ok(p) => p,
+        Err(_) => return String::from("file:///"),
+    };
+    let dir = match abs.as_path().parent() {
+        Some(p) => String::from(p.to_string_lossy()),
+        None => String::from("/"),
+    };
+    let mut uri = String::from("file://");
+    uri.push_str(&url::encode_path(&dir));
+    if !uri.ends_with('/') {
+        uri.push('/');
+    }
+    uri
+}
+
+fn open_doc(path: &str) {
+    match doc::load(path) {
+        Ok(d) => {
+            let html = page::doc_page(&d.html);
+            let base = base_uri_for(path);
+            platform::set_title(&d.title);
+            platform::load_html(&html, &base);
+        }
+        Err(e) => {
+            let html = page::error_page(path, &e.message());
+            platform::set_title("墨见");
+            platform::load_html(&html, "file:///");
+        }
+    }
+}
+
+pub fn run(initial: Option<String>) {
+    if !platform::init() {
+        eprintln!("墨见：无法打开图形显示（请在桌面会话中运行）");
+        return;
+    }
+    let plan = plan_startup();
+    let mut align = Align {
+        active: true,
+        has_target: plan.has_target,
+        requested_w: plan.req_w,
+        requested_h: plan.req_h,
+        target_w: plan.target_w,
+        target_h: plan.target_h,
+        rounds_left: if plan.has_target { 12 } else { 3 },
+    };
+    let mut delta_w = plan.delta_w;
+    let mut delta_h = plan.delta_h;
+
+    platform::create_window(
+        plan.req_w,
+        plan.req_h,
+        plan.has_pos,
+        plan.x,
+        plan.y,
+        plan.maximized,
+    );
+    match initial {
+        Some(path) => open_doc(&path),
+        None => {
+            platform::set_title("墨见");
+            platform::load_html(&page::hint_page(), "file:///");
+        }
+    }
+    platform::schedule_tick(TICK_MS);
+
+    loop {
+        let mut ev = platform::MojEvent::empty();
+        if !platform::wait_event(&mut ev) {
+            break;
+        }
+        match ev.tag {
+            platform::EVENT_OPEN_PATH => match platform::event_path(&ev) {
+                Some(path) => open_doc(&path),
+                None => {}
+            },
+            platform::EVENT_PRINT => platform::print_dialog(),
+            platform::EVENT_CLOSE => {
+                save_on_close(plan.state, delta_w, delta_h);
+                platform::quit();
+                break;
+            }
+            platform::EVENT_TICK => alignment_tick(&mut align, &mut delta_w, &mut delta_h),
+            _ => {}
+        }
+    }
+}

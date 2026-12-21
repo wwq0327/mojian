@@ -1,0 +1,20 @@
+#![dialect(Rust)]
+
+fn main() {
+    let mut first = true;
+    let mut path = String::new();
+    for a in std::env::args() {
+        if !first {
+            path = a;
+        }
+        first = false;
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("无法读取 {}: {}", path, e);
+            return;
+        }
+    };
+    print!("{}", mojian_core::render::to_html_with_base(&text, "/base"));
+}

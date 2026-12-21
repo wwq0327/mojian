@@ -1,0 +1,1361 @@
+//! 行内 Markdown 解析：转义、实体、代码 span、链接/图片、自动链接、原始 HTML 丢弃、
+//! 强调/删除线定界符算法、脚注引用。规则按 comrak 1.4.0 的 GFM 口径对齐。
+
+use crate::html;
+use crate::url::encode_path;
+
+pub struct LinkDef {
+    pub url: String,
+    pub title: String,
+}
+
+pub struct FootnoteDef {
+    pub label: String,
+    pub text: String,
+}
+
+pub struct Ctx {
+    pub base: Option<String>,
+    pub refs: Vec<(String, LinkDef)>,
+    pub footnotes: Vec<FootnoteDef>,
+    pub footnote_numbers: Vec<usize>,
+    pub footnote_order: Vec<usize>,
+}
+
+impl Ctx {
+    pub fn new(base: Option<String>) -> Ctx {
+        Ctx {
+            base: base,
+            refs: Vec::new(),
+            footnotes: Vec::new(),
+            footnote_numbers: Vec::new(),
+            footnote_order: Vec::new(),
+        }
+    }
+
+    pub fn add_ref(&mut self, label: &str, url: String, title: String) {
+        let norm = normalize_label(label);
+        let mut i = 0;
+        while i < self.refs.len() {
+            if self.refs[i].0 == norm {
+                return; // 先定义者生效
+            }
+            i += 1;
+        }
+        self.refs.push((norm, LinkDef { url: url, title: title }));
+    }
+
+    pub fn lookup_ref(&self, label: &str) -> Option<LinkDef> {
+        let norm = normalize_label(label);
+        let mut i = 0;
+        while i < self.refs.len() {
+            if self.refs[i].0 == norm {
+                return Some(LinkDef {
+                    url: self.refs[i].1.url.clone(),
+                    title: self.refs[i].1.title.clone(),
+                });
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn add_footnote(&mut self, label: &str, text: String) {
+        let mut i = 0;
+        while i < self.footnotes.len() {
+            if self.footnotes[i].label == label {
+                return;
+            }
+            i += 1;
+        }
+        self.footnotes.push(FootnoteDef { label: label.to_string(), text: text });
+        self.footnote_numbers.push(0);
+    }
+
+    /// 返回脚注引用的完整 HTML；未定义的脚注返回 None（按普通文字处理）。
+    pub fn footnote_ref(&mut self, label: &str) -> Option<String> {
+        let mut idx = self.footnotes.len();
+        let mut i = 0;
+        while i < self.footnotes.len() {
+            if self.footnotes[i].label == label {
+                idx = i;
+                break;
+            }
+            i += 1;
+        }
+        if idx == self.footnotes.len() {
+            return None;
+        }
+        if self.footnote_numbers[idx] == 0 {
+            let num = self.footnote_order.len() + 1;
+            self.footnote_numbers[idx] = num;
+            self.footnote_order.push(idx);
+        }
+        let num = self.footnote_numbers[idx];
+        let id = encode_path(label);
+        let mut out = String::from("<sup class=\"footnote-ref\"><a href=\"#fn-");
+        out.push_str(&id);
+        out.push_str("\" id=\"fnref-");
+        out.push_str(&id);
+        out.push_str("\" data-footnote-ref>");
+        out.push_str(&num.to_string());
+        out.push_str("</a></sup>");
+        Some(out)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Tag {
+    Em,
+    Strong,
+    Del,
+}
+
+fn tag_open(tag: Tag) -> &'static str {
+    match tag {
+        Tag::Em => "<em>",
+        Tag::Strong => "<strong>",
+        Tag::Del => "<del>",
+    }
+}
+
+fn tag_close(tag: Tag) -> &'static str {
+    match tag {
+        Tag::Em => "</em>",
+        Tag::Strong => "</strong>",
+        Tag::Del => "</del>",
+    }
+}
+
+struct DelimInfo {
+    ch: u8,
+    count: usize,
+    orig: usize,
+    can_open: bool,
+    can_close: bool,
+    enabled: bool,
+    open_tags: Vec<Tag>,
+    close_tags: Vec<Tag>,
+}
+
+enum Node {
+    Text(String),
+    Code(String),
+    Raw(String),
+    SoftBreak,
+    HardBreak,
+    Delim(usize),
+}
+
+struct InlineDoc {
+    nodes: Vec<Node>,
+    delims: Vec<DelimInfo>,
+}
+
+pub fn render_inline(text: &str, ctx: &mut Ctx) -> String {
+    let doc = parse(text, ctx);
+    render_nodes(&doc)
+}
+
+fn render_nodes(doc: &InlineDoc) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < doc.nodes.len() {
+        match &doc.nodes[i] {
+            Node::Text(t) => out.push_str(&html::escape_text(t)),
+            Node::Code(c) => {
+                out.push_str("<code>");
+                out.push_str(&html::escape_text(c));
+                out.push_str("</code>");
+            }
+            Node::Raw(r) => out.push_str(r),
+            Node::SoftBreak => out.push('\n'),
+            Node::HardBreak => out.push_str("<br />\n"),
+            Node::Delim(idx) => {
+                let d = &doc.delims[*idx];
+                // 闭合标签在前、剩余定界符在中、开放标签按匹配逆序在前
+                let mut k = 0;
+                while k < d.close_tags.len() {
+                    out.push_str(tag_close(d.close_tags[k]));
+                    k += 1;
+                }
+                let mut n = 0;
+                while n < d.count {
+                    out.push(d.ch as char);
+                    n += 1;
+                }
+                let mut m = d.open_tags.len();
+                while m > 0 {
+                    m -= 1;
+                    out.push_str(tag_open(d.open_tags[m]));
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn parse(text: &str, ctx: &mut Ctx) -> InlineDoc {
+    let b = text.as_bytes();
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut delims: Vec<DelimInfo> = Vec::new();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut i = 0;
+    let mut line_start = true;
+
+    while i < b.len() {
+        let c = b[i];
+
+        if line_start {
+            // 段内换行后的行首空白按 CommonMark 去掉
+            if c == b' ' || c == b'\t' {
+                i += 1;
+                continue;
+            }
+            line_start = false;
+        }
+
+        if c == b'\n' {
+            let mut spaces = 0;
+            while spaces < buf.len() && buf[buf.len() - 1 - spaces] == b' ' {
+                spaces += 1;
+            }
+            let hard = spaces >= 2;
+            while buf.len() > 0 && buf[buf.len() - 1] == b' ' {
+                buf.pop();
+            }
+            flush_text(&mut nodes, &mut buf);
+            if hard {
+                nodes.push(Node::HardBreak);
+            } else {
+                nodes.push(Node::SoftBreak);
+            }
+            line_start = true;
+            i += 1;
+            continue;
+        }
+
+        if c == b'\\' {
+            if i + 1 < b.len() && b[i + 1] == b'\n' {
+                flush_text(&mut nodes, &mut buf);
+                nodes.push(Node::HardBreak);
+                line_start = true;
+                i += 2;
+                continue;
+            }
+            if i + 1 < b.len() && is_ascii_punct(b[i + 1]) {
+                buf.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            buf.push(b'\\');
+            i += 1;
+            continue;
+        }
+
+        if c == b'`' {
+            let mut run = 0;
+            while i + run < b.len() && b[i + run] == b'`' {
+                run += 1;
+            }
+            if let Some(close_pos) = find_backtick_close(b, i + run, run) {
+                let content = &b[i + run..close_pos];
+                let mut cs = content.to_vec();
+                let mut k = 0;
+                while k < cs.len() {
+                    if cs[k] == b'\n' {
+                        cs[k] = b' ';
+                    }
+                    k += 1;
+                }
+                // 首尾各一个空格时剥掉（内容非全空格）
+                if cs.len() >= 2 && cs[0] == b' ' && cs[cs.len() - 1] == b' ' {
+                    let mut all_space = true;
+                    let mut t = 0;
+                    while t < cs.len() {
+                        if cs[t] != b' ' {
+                            all_space = false;
+                            break;
+                        }
+                        t += 1;
+                    }
+                    if !all_space {
+                        let trimmed = cs[1..cs.len() - 1].to_vec();
+                        cs = trimmed;
+                    }
+                }
+                flush_text(&mut nodes, &mut buf);
+                nodes.push(Node::Code(html::bytes_to_string(cs)));
+                i = close_pos + run;
+                continue;
+            }
+            // 没有配对的结束串：反引号按普通字符
+            let mut k = 0;
+            while k < run {
+                buf.push(b'`');
+                k += 1;
+            }
+            i += run;
+            continue;
+        }
+
+        if c == b'<' {
+            match try_angle_full(b, i, ctx) {
+                Some((node, end)) => {
+                    flush_text(&mut nodes, &mut buf);
+                    nodes.push(node);
+                    i = end;
+                    continue;
+                }
+                None => {
+                    buf.push(b'<');
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        if c == b'&' {
+            if let Some(decoded) = decode_entity(b, i) {
+                let mut t = 0;
+                buf.extend_from_slice(&decoded.0);
+                i = decoded.1;
+                t += 1;
+                let _ = t;
+                continue;
+            }
+            buf.push(b'&');
+            i += 1;
+            continue;
+        }
+
+        if c == b'!' && i + 1 < b.len() && b[i + 1] == b'[' {
+            if let Some((html_out, end)) = try_link(b, i + 1, true, ctx) {
+                flush_text(&mut nodes, &mut buf);
+                nodes.push(Node::Raw(html_out));
+                i = end;
+                continue;
+            }
+            buf.push(b'!');
+            i += 1;
+            continue;
+        }
+
+        if c == b'[' {
+            if let Some((html_out, end)) = try_link(b, i, false, ctx) {
+                flush_text(&mut nodes, &mut buf);
+                nodes.push(Node::Raw(html_out));
+                i = end;
+                continue;
+            }
+            // GFM 自动链接（裸 URL）只在非链接文本里识别
+            buf.push(b'[');
+            i += 1;
+            continue;
+        }
+
+        if c == b'*' || c == b'_' || c == b'~' {
+            let mut run = 0;
+            while i + run < b.len() && b[i + run] == c {
+                run += 1;
+            }
+            let prev_info = if i > 0 { Some(decode_prev(b, i)) } else { None };
+            let next_info = if i + run < b.len() { Some(decode_next(b, i + run)) } else { None };
+            let prev_none = match prev_info { None => true, Some(_) => false };
+            let prev_ws = match prev_info { None => false, Some(x) => char_is_ws(x.0) };
+            let prev_punct = match prev_info { None => false, Some(x) => char_is_punct(x.0) };
+            let next_none = match next_info { None => true, Some(_) => false };
+            let next_ws = match next_info { None => false, Some(x) => char_is_ws(x.0) };
+            let next_punct = match next_info { None => false, Some(x) => char_is_punct(x.0) };
+            let left = !next_none && !next_ws && (!next_punct || prev_none || prev_ws || prev_punct);
+            let right = !prev_none && !prev_ws && (!prev_punct || next_none || next_ws || next_punct);
+            let mut can_open = left;
+            let mut can_close = right;
+            if c == b'_' {
+                can_open = left && (!right || prev_punct);
+                can_close = right && (!left || next_punct);
+            }
+            if can_open || can_close {
+                flush_text(&mut nodes, &mut buf);
+                let idx = delims.len();
+                delims.push(DelimInfo {
+                    ch: c,
+                    count: run,
+                    orig: run,
+                    can_open: can_open,
+                    can_close: can_close,
+                    enabled: true,
+                    open_tags: Vec::new(),
+                    close_tags: Vec::new(),
+                });
+                nodes.push(Node::Delim(idx));
+                i += run;
+                continue;
+            }
+            // 不能开也不能合：按普通文字
+            let mut k = 0;
+            while k < run {
+                buf.push(c);
+                k += 1;
+            }
+            i += run;
+            continue;
+        }
+
+        // GFM 裸 URL 自动链接
+        if c == b'h' || c == b'w' {
+            let prev_ok = match prev_byte(b, i) {
+                None => true,
+                Some(p) => is_ws(p) || p == b'(' || p == b'*' || p == b'_' || p == b'~',
+            };
+            if prev_ok {
+                if let Some((link_html, end)) = try_bare_autolink(b, i) {
+                    flush_text(&mut nodes, &mut buf);
+                    nodes.push(Node::Raw(link_html));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        buf.push(c);
+        i += 1;
+    }
+
+    // 段尾空格去掉
+    while buf.len() > 0 && buf[buf.len() - 1] == b' ' {
+        buf.pop();
+    }
+    flush_text(&mut nodes, &mut buf);
+    process_emphasis(&mut delims);
+    InlineDoc { nodes: nodes, delims: delims }
+}
+
+fn flush_text(nodes: &mut Vec<Node>, buf: &mut Vec<u8>) {
+    if buf.len() > 0 {
+        let text = html::bytes_to_string(buf.clone());
+        buf.clear();
+        nodes.push(Node::Text(text));
+    }
+}
+
+fn find_backtick_close(b: &[u8], from: usize, run: usize) -> Option<usize> {
+    let mut i = from;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let mut n = 0;
+            while i + n < b.len() && b[i + n] == b'`' {
+                n += 1;
+            }
+            if n == run {
+                return Some(i);
+            }
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn decode_next(b: &[u8], i: usize) -> (u32, usize) {
+    let c = b[i];
+    if c < 0x80 {
+        return (c as u32, 1);
+    }
+    let mut len = 1usize;
+    let mut val = c as u32;
+    if (c & 0xE0) == 0xC0 {
+        len = 2;
+        val = (c & 0x1F) as u32;
+    } else if (c & 0xF0) == 0xE0 {
+        len = 3;
+        val = (c & 0x0F) as u32;
+    } else if (c & 0xF8) == 0xF0 {
+        len = 4;
+        val = (c & 0x07) as u32;
+    }
+    let mut k = 1;
+    while k < len && i + k < b.len() {
+        val = (val << 6) | ((b[i + k] & 0x3F) as u32);
+        k += 1;
+    }
+    (val, len)
+}
+
+fn decode_prev(b: &[u8], i: usize) -> (u32, usize) {
+    let mut k = i - 1;
+    while k > 0 && (b[k] & 0xC0) == 0x80 {
+        k -= 1;
+    }
+    decode_next(b, k)
+}
+
+fn char_is_ws(cp: u32) -> bool {
+    cp == 0x20
+        || cp == 0x09
+        || cp == 0x0A
+        || cp == 0x0D
+        || cp == 0x0B
+        || cp == 0x0C
+        || cp == 0xA0
+        || cp == 0x3000
+        || cp == 0x2028
+        || cp == 0x2029
+        || cp == 0x202F
+        || cp == 0x205F
+        || (cp >= 0x2000 && cp <= 0x200A)
+}
+
+fn char_is_punct(cp: u32) -> bool {
+    if cp < 128 {
+        return is_ascii_punct(cp as u8);
+    }
+    (cp >= 0xA1 && cp <= 0xBF)
+        || cp == 0xD7
+        || cp == 0xF7
+        || (cp >= 0x200B && cp <= 0x206F)
+        || (cp >= 0x2E00 && cp <= 0x2E7F)
+        || (cp >= 0x3001 && cp <= 0x303F)
+        || (cp >= 0xFE10 && cp <= 0xFE1F)
+        || (cp >= 0xFE30 && cp <= 0xFE4F)
+        || (cp >= 0xFF01 && cp <= 0xFF0F)
+        || (cp >= 0xFF1A && cp <= 0xFF20)
+        || (cp >= 0xFF3B && cp <= 0xFF40)
+        || (cp >= 0xFF5B && cp <= 0xFF65)
+        || (cp >= 0x1F000 && cp <= 0x1FAFF)
+}
+
+fn is_ws(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 11 || c == 12
+}
+
+fn is_ascii_punct(c: u8) -> bool {
+    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+fn is_punct(c: u8) -> bool {
+    // 非 ASCII 字节（中文标点等）按字母处理：对强调定界符的判定与金样一致
+    c < 128 && is_ascii_punct(c)
+}
+
+fn prev_byte(b: &[u8], i: usize) -> Option<u8> {
+    if i == 0 { None } else { Some(b[i - 1]) }
+}
+
+fn prev_none_or_ws_or_punct(prev: Option<u8>) -> bool {
+    match prev {
+        None => true,
+        Some(p) => is_ws(p) || is_punct(p),
+    }
+}
+
+fn next_none_or_ws_or_punct(next: Option<u8>) -> bool {
+    match next {
+        None => true,
+        Some(n) => is_ws(n) || is_punct(n),
+    }
+}
+
+fn prev_is_punct(prev: Option<u8>) -> bool {
+    match prev {
+        None => false,
+        Some(p) => is_punct(p),
+    }
+}
+
+fn next_is_punct(next: Option<u8>) -> bool {
+    match next {
+        None => false,
+        Some(n) => is_punct(n),
+    }
+}
+
+fn process_emphasis(delims: &mut Vec<DelimInfo>) {
+    let mut i = 0;
+    while i < delims.len() {
+        if !delims[i].enabled || !delims[i].can_close || delims[i].count == 0 {
+            i += 1;
+            continue;
+        }
+        let mut matched = false;
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            if !(delims[j].enabled && delims[j].can_open && delims[j].count > 0 && delims[j].ch == delims[i].ch) {
+                continue;
+            }
+            let both_ways = delims[j].can_close || delims[i].can_open;
+            let sum = delims[j].orig + delims[i].orig;
+            if both_ways && sum % 3 == 0 && !(delims[j].orig % 3 == 0 && delims[i].orig % 3 == 0) {
+                continue;
+            }
+            let ch = delims[i].ch;
+            let mut use_count = 1;
+            if ch == b'~' {
+                if delims[j].count >= 2 && delims[i].count >= 2 {
+                    use_count = 2;
+                }
+            } else if delims[j].count >= 2 && delims[i].count >= 2 {
+                use_count = 2;
+            }
+            let tag = if ch == b'~' {
+                Tag::Del
+            } else if use_count == 2 {
+                Tag::Strong
+            } else {
+                Tag::Em
+            };
+            delims[j].count -= use_count;
+            delims[i].count -= use_count;
+            delims[j].open_tags.push(tag);
+            delims[i].close_tags.push(tag);
+            let mut k = j + 1;
+            while k < i {
+                delims[k].enabled = false;
+                k += 1;
+            }
+            matched = true;
+            break;
+        }
+        if matched && delims[i].count > 0 && delims[i].can_close {
+            continue;
+        }
+        i += 1;
+    }
+}
+
+// ---------- 实体 ----------
+
+fn decode_entity(b: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    // 返回 (UTF-8 字节, 分号后位置)
+    let mut i = start + 1;
+    if i >= b.len() {
+        return None;
+    }
+    if b[i] == b'#' {
+        i += 1;
+        if i >= b.len() {
+            return None;
+        }
+        let hex = b[i] == b'x' || b[i] == b'X';
+        if hex {
+            i += 1;
+        }
+        let digits_start = i;
+        let mut value: u32 = 0;
+        let mut count = 0;
+        while i < b.len() && b[i] != b';' {
+            let d = if hex { hex_val(b[i]) } else { dec_val(b[i]) };
+            match d {
+                None => return None,
+                Some(v) => {
+                    if value > 0x10FFFF {
+                        return None;
+                    }
+                    value = value * (if hex { 16 } else { 10 }) + v;
+                    count += 1;
+                    i += 1;
+                }
+            }
+        }
+        if i >= b.len() || count == 0 || i - digits_start > 10 {
+            return None;
+        }
+        let ch = char_from_u32(value)?;
+        let mut s = String::new();
+        s.push(ch);
+        return Some((s.as_bytes().to_vec(), i + 1));
+    }
+    let name_start = i;
+    while i < b.len() && b[i] != b';' && i - name_start < 32 {
+        let c = b[i];
+        if !((c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')) {
+            return None;
+        }
+        i += 1;
+    }
+    if i >= b.len() || b[i] != b';' || i == name_start {
+        return None;
+    }
+    let name = slice_str(b, name_start, i);
+    let text = named_entity(name)?;
+    Some((text.as_bytes().to_vec(), i + 1))
+}
+
+fn hex_val(c: u8) -> Option<u32> {
+    if c >= b'0' && c <= b'9' { Some((c - b'0') as u32) }
+    else if c >= b'a' && c <= b'f' { Some((c - b'a' + 10) as u32) }
+    else if c >= b'A' && c <= b'F' { Some((c - b'A' + 10) as u32) }
+    else { None }
+}
+
+fn dec_val(c: u8) -> Option<u32> {
+    if c >= b'0' && c <= b'9' { Some((c - b'0') as u32) } else { None }
+}
+
+fn char_from_u32(v: u32) -> Option<char> {
+    if v == 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) {
+        return None;
+    }
+    std::char::from_u32(v)
+}
+
+fn named_entity(name: &str) -> Option<String> {
+    let s = match name {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "nbsp" => "\u{a0}",
+        "copy" => "©",
+        "reg" => "®",
+        "trade" => "™",
+        "hellip" => "…",
+        "mdash" => "—",
+        "ndash" => "–",
+        "lsquo" => "‘",
+        "rsquo" => "’",
+        "ldquo" => "“",
+        "rdquo" => "”",
+        "laquo" => "«",
+        "raquo" => "»",
+        "middot" => "·",
+        "bull" => "•",
+        "deg" => "°",
+        "plusmn" => "±",
+        "times" => "×",
+        "divide" => "÷",
+        "euro" => "€",
+        "pound" => "£",
+        "yen" => "¥",
+        "sect" => "§",
+        "para" => "¶",
+        _ => return None,
+    };
+    Some(s.to_string())
+}
+
+// ---------- 尖括号：自动链接 / 原始 HTML 丢弃 ----------
+
+/// 尝试解析 `<...>`：成功返回 (节点, 结束位置)。
+fn try_angle_full(b: &[u8], start: usize, ctx: &mut Ctx) -> Option<(Node, usize)> {
+    let _ = ctx;
+    let mut i = start + 1;
+    if i >= b.len() {
+        return None;
+    }
+    // 自动链接 <scheme:...> 或 <email>
+    if let Some(close) = find_byte(b, i, b'>') {
+        let inner = slice_str(b, i, close);
+        if valid_uri_autolink(inner) {
+            let escaped = html::escape_text(inner);
+            let href = html::escape_href(inner);
+            let mut out = String::from("<a href=\"");
+            out.push_str(&href);
+            out.push_str("\">");
+            out.push_str(&escaped);
+            out.push_str("</a>");
+            return Some((Node::Raw(out), close + 1));
+        }
+        if valid_email_autolink(inner) {
+            let escaped = html::escape_text(inner);
+            let mut href_raw = String::from("mailto:");
+            href_raw.push_str(inner);
+            let href = html::escape_href(&href_raw);
+            let mut out = String::from("<a href=\"");
+            out.push_str(&href);
+            out.push_str("\">");
+            out.push_str(&escaped);
+            out.push_str("</a>");
+            return Some((Node::Raw(out), close + 1));
+        }
+    }
+    // 原始 HTML：注释、声明、处理指令或标签
+    if b[i] == b'!' {
+        if i + 2 < b.len() && b[i + 1] == b'-' && b[i + 2] == b'-' {
+            if let Some(close) = find_sub(b, i + 3, b"-->") {
+                return Some((Node::Raw(String::from("<!-- raw HTML omitted -->")), close + 3));
+            }
+            return None;
+        }
+        if let Some(close) = find_byte(b, i, b'>') {
+            return Some((Node::Raw(String::from("<!-- raw HTML omitted -->")), close + 1));
+        }
+        return None;
+    }
+    if b[i] == b'?' {
+        if let Some(close) = find_byte(b, i, b'>') {
+            return Some((Node::Raw(String::from("<!-- raw HTML omitted -->")), close + 1));
+        }
+        return None;
+    }
+    let mut j = i;
+    if b[j] == b'/' {
+        j += 1;
+    }
+    if j < b.len() && is_ascii_alpha(b[j]) {
+        // 标签名后面必须是空白、/、> 或属性；简单扫描到 '>'（不跨行）
+        let mut k = j;
+        while k < b.len() && b[k] != b'>' && b[k] != b'\n' {
+            k += 1;
+        }
+        if k < b.len() && b[k] == b'>' {
+            return Some((Node::Raw(String::from("<!-- raw HTML omitted -->")), k + 1));
+        }
+    }
+    None
+}
+
+fn is_ascii_alpha(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
+}
+
+fn is_ascii_alnum(c: u8) -> bool {
+    is_ascii_alpha(c) || (c >= b'0' && c <= b'9')
+}
+
+fn find_byte(b: &[u8], from: usize, target: u8) -> Option<usize> {
+    let mut i = from;
+    while i < b.len() {
+        if b[i] == target {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_sub(b: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if needle.len() == 0 {
+        return Some(from);
+    }
+    let mut i = from;
+    while i + needle.len() <= b.len() {
+        let mut k = 0;
+        while k < needle.len() && b[i + k] == needle[k] {
+            k += 1;
+        }
+        if k == needle.len() {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn valid_uri_autolink(inner: &str) -> bool {
+    let b = inner.as_bytes();
+    let mut i = 0;
+    if b.len() < 3 || !is_ascii_alpha(b[0]) {
+        return false;
+    }
+    while i < b.len() && (is_ascii_alnum(b[i]) || b[i] == b'+' || b[i] == b'.' || b[i] == b'-') {
+        i += 1;
+    }
+    if i < 2 || i > 32 || i >= b.len() || b[i] != b':' {
+        return false;
+    }
+    let mut k = i + 1;
+    while k < b.len() {
+        let c = b[k];
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b'<' || c == b'>' {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+fn valid_email_autolink(inner: &str) -> bool {
+    let b = inner.as_bytes();
+    let mut at = b.len();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'@' {
+            at = i;
+        }
+        if b[i] == b' ' || b[i] == b'<' || b[i] == b'>' {
+            return false;
+        }
+        i += 1;
+    }
+    at > 0 && at + 1 < b.len()
+}
+
+// ---------- 链接与图片 ----------
+
+fn try_link(b: &[u8], start: usize, is_image: bool, ctx: &mut Ctx) -> Option<(String, usize)> {
+    // start 指向 '['
+    let mut depth = 0;
+    let mut i = start;
+    let mut close = 0;
+    let mut found = false;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\\' && i + 1 < b.len() {
+            i += 2;
+            continue;
+        }
+        if c == b'`' {
+            // 跳过代码 span
+            let mut run = 0;
+            while i + run < b.len() && b[i + run] == b'`' {
+                run += 1;
+            }
+            if let Some(cp) = find_backtick_close(b, i + run, run) {
+                i = cp + run;
+                continue;
+            }
+        }
+        if c == b'[' {
+            depth += 1;
+        } else if c == b']' {
+            depth -= 1;
+            if depth == 0 {
+                close = i;
+                found = true;
+                break;
+            }
+        }
+        i += 1;
+    }
+    if !found {
+        return None;
+    }
+    // 脚注引用 [^label]
+    if !is_image && close > start + 1 && b[start + 1] == b'^' {
+        let label = slice_str(b, start + 2, close);
+        if label.len() > 0 && !contains_ws(label) {
+            if let Some(html_out) = ctx.footnote_ref(label) {
+                return Some((html_out, close + 1));
+            }
+        }
+        return None;
+    }
+    let label_text = slice_str(b, start + 1, close);
+
+    let mut url = String::new();
+    let mut title = String::new();
+    let mut end = close + 1;
+    let mut have_dest = false;
+
+    if close + 1 < b.len() && b[close + 1] == b'(' {
+        if let Some(pos) = parse_inline_dest(b, close + 1) {
+            url = pos.0;
+            title = pos.1;
+            end = pos.2;
+            have_dest = true;
+        }
+    }
+    if !have_dest {
+        // 引用式链接：[text][label] / [text][] / [text]
+        let mut ref_label: Option<String> = None;
+        if close + 1 < b.len() && b[close + 1] == b'[' {
+            if let Some(close2) = find_closing_bracket(b, close + 1) {
+                let inner = slice_str(b, close + 2, close2);
+                if inner.len() == 0 {
+                    ref_label = Some(label_text.to_string());
+                } else {
+                    ref_label = Some(inner.to_string());
+                }
+                let def = match &ref_label { Some(l) => ctx.lookup_ref(l), None => None };
+                match def {
+                    Some(d) => {
+                        url = d.url;
+                        title = d.title;
+                        end = close2 + 1;
+                        have_dest = true;
+                    }
+                    None => {}
+                }
+            }
+        }
+        if !have_dest {
+            let def = ctx.lookup_ref(label_text);
+            match def {
+                Some(d) => {
+                    url = d.url;
+                    title = d.title;
+                    end = close + 1;
+                    have_dest = true;
+                }
+                None => {}
+            }
+        }
+    }
+    if !have_dest {
+        return None;
+    }
+
+    if is_image {
+        let alt = plain_alt(label_text);
+        let mut src = url.clone();
+        match &ctx.base {
+            Some(base) => src = crate::url::rewrite_image_url(&url, base),
+            None => {}
+        }
+        let safe_src = if dangerous_url(&url, true) { String::new() } else { html::escape_href(&src) };
+        let mut out = String::from("<img src=\"");
+        out.push_str(&safe_src);
+        out.push_str("\" alt=\"");
+        out.push_str(&html::escape_attr(&alt));
+        out.push('"');
+        if title.len() > 0 {
+            out.push_str(" title=\"");
+            out.push_str(&html::escape_attr(&title));
+            out.push('"');
+        }
+        out.push_str(" />");
+        return Some((out, end));
+    }
+
+    let href = if dangerous_url(&url, false) { String::new() } else { html::escape_href(&url) };
+    let mut out = String::from("<a href=\"");
+    out.push_str(&href);
+    out.push('"');
+    if title.len() > 0 {
+        out.push_str(" title=\"");
+        out.push_str(&html::escape_attr(&title));
+        out.push('"');
+    }
+    out.push('>');
+    out.push_str(&render_inline(label_text, ctx));
+    out.push_str("</a>");
+    Some((out, end))
+}
+
+fn contains_ws(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn find_closing_bracket(b: &[u8], open: usize) -> Option<usize> {
+    let mut i = open + 1;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 2;
+            continue;
+        }
+        if b[i] == b']' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 解析 "(url "title")"：返回 (url, title, 结束位置=右括号后)。
+fn parse_inline_dest(b: &[u8], open_paren: usize) -> Option<(String, String, usize)> {
+    let mut i = open_paren + 1;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n') {
+        i += 1;
+    }
+    if i >= b.len() {
+        return None;
+    }
+    let mut url_bytes: Vec<u8> = Vec::new();
+    if b[i] == b'<' {
+        i += 1;
+        let mut closed = false;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                url_bytes.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b[i] == b'>' {
+                closed = true;
+                i += 1;
+                break;
+            }
+            if b[i] == b'\n' {
+                return None;
+            }
+            url_bytes.push(b[i]);
+            i += 1;
+        }
+        if !closed {
+            return None;
+        }
+    } else {
+        let mut paren_depth = 0;
+        while i < b.len() {
+            let c = b[i];
+            if c == b'\\' && i + 1 < b.len() {
+                url_bytes.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == b' ' || c == b'\t' || c == b'\n' {
+                break;
+            }
+            if c == b'(' {
+                paren_depth += 1;
+            }
+            if c == b')' {
+                if paren_depth == 0 {
+                    break;
+                }
+                paren_depth -= 1;
+            }
+            url_bytes.push(c);
+            i += 1;
+        }
+    }
+    let mut url = html::bytes_to_string(url_bytes);
+    url = decode_entities_in(&url);
+
+    // 可选标题
+    let ws_start = i;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n') {
+        i += 1;
+    }
+    let mut title = String::new();
+    if i < b.len() && (b[i] == b'"' || b[i] == b'\'' || b[i] == b'(') {
+        let opener = b[i];
+        let closer = if opener == b'(' { b')' } else { opener };
+        if i == ws_start {
+            // 标题前必须有空白
+            return None;
+        }
+        i += 1;
+        let mut title_bytes: Vec<u8> = Vec::new();
+        let mut closed = false;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                title_bytes.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b[i] == closer {
+                closed = true;
+                i += 1;
+                break;
+            }
+            title_bytes.push(b[i]);
+            i += 1;
+        }
+        if !closed {
+            return None;
+        }
+        title = decode_entities_in(&html::bytes_to_string(title_bytes));
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n') {
+            i += 1;
+        }
+    }
+    if i < b.len() && b[i] == b')' {
+        return Some((url, title, i + 1));
+    }
+    None
+}
+
+fn decode_entities_in(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'&' {
+            if let Some(dec) = decode_entity(b, i) {
+                out.extend_from_slice(&dec.0);
+                i = dec.1;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    html::bytes_to_string(out)
+}
+
+fn dangerous_url(url: &str, is_image: bool) -> bool {
+    let lower = ascii_lower(url);
+    if starts_with(&lower, "javascript:") || starts_with(&lower, "vbscript:") || starts_with(&lower, "file:") {
+        return true;
+    }
+    if !is_image && starts_with(&lower, "data:") {
+        return true;
+    }
+    if is_image && starts_with(&lower, "data:") {
+        // 仅常见位图 data URL 放行
+        return !(starts_with(&lower, "data:image/png")
+            || starts_with(&lower, "data:image/gif")
+            || starts_with(&lower, "data:image/jpeg")
+            || starts_with(&lower, "data:image/webp"));
+    }
+    false
+}
+
+fn ascii_lower(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c >= b'A' && c <= b'Z' {
+            out.push(c + 32);
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    html::bytes_to_string(out)
+}
+
+fn starts_with(s: &str, prefix: &str) -> bool {
+    let a = s.as_bytes();
+    let p = prefix.as_bytes();
+    if p.len() > a.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < p.len() {
+        if a[i] != p[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn plain_alt(label: &str) -> String {
+    // 图片 alt：把标签文本里的强调/代码标记去掉，保留文字本身
+    let b = label.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\\' && i + 1 < b.len() && is_ascii_punct(b[i + 1]) {
+            out.push(b[i + 1]);
+            i += 2;
+            continue;
+        }
+        if c == b'*' || c == b'_' || c == b'~' || c == b'`' {
+            i += 1;
+            continue;
+        }
+        if c == b'&' {
+            if let Some(dec) = decode_entity(b, i) {
+                out.extend_from_slice(&dec.0);
+                i = dec.1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    html::bytes_to_string(out)
+}
+
+// ---------- GFM 裸链接自动链接 ----------
+
+fn try_bare_autolink(b: &[u8], start: usize) -> Option<(String, usize)> {
+    let rest = slice_str(b, start, b.len());
+    let mut prefix_len = 0;
+    let mut add_http = false;
+    if starts_with(rest, "https://") {
+        prefix_len = 8;
+    } else if starts_with(rest, "http://") {
+        prefix_len = 7;
+    } else if starts_with(rest, "www.") {
+        prefix_len = 4;
+        add_http = true;
+    } else {
+        return None;
+    }
+    let mut end = start + prefix_len;
+    while end < b.len() {
+        let c = b[end];
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b'<' {
+            break;
+        }
+        end += 1;
+    }
+    // 去掉尾部标点
+    loop {
+        if end <= start + prefix_len {
+            return None;
+        }
+        let last = b[end - 1];
+        if last == b'?' || last == b'!' || last == b'.' || last == b',' || last == b':' || last == b'*' || last == b'_' || last == b'~' || last == b'\'' || last == b'"' {
+            end -= 1;
+            continue;
+        }
+        if last == b')' {
+            let mut opens = 0;
+            let mut closes = 0;
+            let mut k = start;
+            while k < end {
+                if b[k] == b'(' {
+                    opens += 1;
+                } else if b[k] == b')' {
+                    closes += 1;
+                }
+                k += 1;
+            }
+            if closes > opens {
+                end -= 1;
+                continue;
+            }
+        }
+        break;
+    }
+    if end <= start + prefix_len {
+        return None;
+    }
+    let link_text = slice_str(b, start, end);
+    let mut href_raw = String::new();
+    if add_http {
+        href_raw.push_str("http://");
+    }
+    href_raw.push_str(link_text);
+    let href = html::escape_href(&href_raw);
+    let mut out = String::from("<a href=\"");
+    out.push_str(&href);
+    out.push_str("\">");
+    out.push_str(&html::escape_text(link_text));
+    out.push_str("</a>");
+    Some((out, end))
+}
+
+fn slice_str(b: &[u8], start: usize, end: usize) -> &str {
+    match std::str::from_utf8(&b[start..end]) {
+        Ok(s) => s,
+        Err(_) => "",
+    }
+}
+
+pub fn normalize_label(label: &str) -> String {
+    // 折叠空白 + ASCII 小写
+    let b = label.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    let mut pending_space = false;
+    while i < b.len() {
+        let c = b[i];
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
+            pending_space = out.len() > 0;
+        } else {
+            if pending_space {
+                out.push(b' ');
+                pending_space = false;
+            }
+            if c >= b'A' && c <= b'Z' {
+                out.push(c + 32);
+            } else {
+                out.push(c);
+            }
+        }
+        i += 1;
+    }
+    html::bytes_to_string(out)
+}
