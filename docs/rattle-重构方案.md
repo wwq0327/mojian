@@ -343,3 +343,8 @@ mojian/
 - 实测：`bazel-bin/src/mojian` 4,545,552 字节（约 4.5 MB，未 strip，含 debug_info），沿用 ≤10 MB 预算仍满足；`readelf -d` 直接 NEEDED 均为系统库（WebKitGTK/GTK3/soup/JavaScriptCoreGTK 等及其传递依赖），无捆绑 Rust/Tauri 运行时；Wayland 下调试运行冷启动到首次 `load event` 约 0.70–0.73 s（含调试日志，量级参考）。
 - 路径清理：`scripts/set-default.sh` 已指向 `assets/icons/`；无 `src-tauri`/cargo/tauri 构建残留（测试语料与金样中的 `../src-tauri/icons/icon.png` 为渲染输入字符串，保留不改；`MODULE.bazel` 的 `cargo-nightly` 属 Rattle/Bazel 的 Rust 工具链下载项）。
 - 未完成的人工验收：真实打印对话框与打印样式、右键菜单、`Ctrl+P`、拖拽打开、点击关闭保存窗口状态、`scripts/set-default.sh` 实测 `gio open` 等仍需人工逐项过（自动冒烟只验证页面加载事件）。
+
+### 后续更新（2026-12-21 审计与优化）
+
+- 审计发现并修复 8 项问题（Issue #1–#8）：危险自动链接过滤、嵌套深度上限（24 层）、非普通文件读取、NUL 截断、事件缓冲 NUL 结尾、拖拽纯文本判定、`set-default.sh` 转义与容错、嵌套链接。
+- 优化项（Issue #9–#14）：当前文件变更自动刷新（监听父目录 + 80ms 去抖，支持原子替换/删除/重建）；与 comrak 1.4.0 的 62 组差分测试（修复 `~~~`、非法数值实体、裸邮箱自动链接、重复脚注引用、多段脚注 5 类差异，记录见 `docs/comrak差异清单.md`）；确定性模糊测试；金样副本同步校验脚本；测试数增至 37 项；桌面交互验收记录见 `docs/验收清单.md`。

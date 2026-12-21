@@ -11,6 +11,7 @@ enum MojEventTag {
     MOJ_EVENT_PRINT = 2,
     MOJ_EVENT_CLOSE = 3,
     MOJ_EVENT_TICK = 4,
+    MOJ_EVENT_RELOAD = 5,
 };
 
 #define MOJ_EVENT_PATH_CAP 4096
@@ -58,5 +59,8 @@ int32_t shim_screen_geometry(int32_t index, double *x, double *y, double *w, dou
 
 void shim_schedule_tick(int32_t ms);
 void shim_quit(void);
+
+/* 监听当前文档（传空路径则取消监听）；文件变化后入队 MOJ_EVENT_RELOAD。 */
+void shim_watch_file(const char *path, size_t len);
 
 #endif

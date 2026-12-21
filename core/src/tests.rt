@@ -428,3 +428,73 @@ fn load_rejects_non_regular_file() {
         _ => panic!("目录不应读取成功"),
     }
 }
+
+#[unconfined]
+#[test]
+fn fuzz_malformed_markdown_invariants() {
+    let tokens: [&str; 42] = [
+        "# ", "## ", "- ", "1. ", "> ", "    ", "```", "~~~", "| ", " |", "---", "===",
+        "*", "**", "_", "__", "~~", "`", "```lang", "[", "]", "(", ")", ")[", "](", "<", ">",
+        "&", "&amp;", "&#0;", "&#x110000;", "\\", "!", "![", ":", "\"", "'", "\n", " ", "\t",
+        "中文", "javascript:",
+    ];
+    let mut seed: u64 = 123456789;
+    let mut iter = 0;
+    while iter < 120 {
+        let mut doc = String::new();
+        let mut k = 0;
+        let target = 20 + (iter % 60);
+        while k < target {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            let idx = ((seed / 65536) % 42) as usize;
+            doc.push_str(tokens[idx]);
+            k += 1;
+        }
+        let html = render::to_html_with_base(&doc, "/base");
+        must(!html.contains("\u{0}"), "模糊输入输出不应含裸 NUL");
+        must(!html.contains("<script"), "原始 script 标签不应进入输出");
+        must(!html.contains("href=\"javascript:"), "危险 href 不应进入输出");
+        must(!html.contains("src=\"javascript:"), "危险图片 src 不应进入输出");
+        iter += 1;
+    }
+}
+
+// ---------------- comrak 差分回归 ----------------
+
+#[unconfined]
+#[test]
+fn tilde_runs_of_three_are_literal() {
+    let html = render::to_html("~a~ ~~b~~ ~~~c~~~\n");
+    has(&html, "<del>a</del>", "单个波浪线应支持删除线");
+    has(&html, "<del>b</del>", "两个波浪线应支持删除线");
+    has(&html, "~~~c~~~", "三个及以上波浪线应按普通文字");
+    must(!html.contains("<del><del>c</del></del>"), "不应产生嵌套删除线");
+}
+
+#[unconfined]
+#[test]
+fn invalid_numeric_entities_become_replacement_char() {
+    let html = render::to_html("x&#0;y&#x110000;z\n");
+    has(&html, "x\u{FFFD}y\u{FFFD}z", "非法数值实体应替换为 U+FFFD");
+}
+
+#[unconfined]
+#[test]
+fn bare_email_autolinks() {
+    let html = render::to_html("a@b a@b.co (a.b+c@d-e.fg) a@b.co.\n");
+    must(!html.contains("mailto:a@b\""), "无点域名不应被自动链接");
+    has(&html, "<a href=\"mailto:a@b.co\">a@b.co</a>", "裸邮箱应自动链接");
+    has(&html, "<a href=\"mailto:a.b+c@d-e.fg\">a.b+c@d-e.fg</a>", "带 + 与连字符的邮箱应链接");
+    must(!html.contains("mailto:a@b.co."), "尾部句点不应进入链接");
+}
+
+#[unconfined]
+#[test]
+fn repeated_footnote_refs_and_multi_paragraph() {
+    let html = render::to_html("a[^x] b[^x]\n\n[^x]: note\n\n    para two\n");
+    has(&html, "id=\"fnref-x\"", "首个引用 id 应为 fnref-x");
+    has(&html, "id=\"fnref-x-2\"", "第二个引用 id 应为 fnref-x-2");
+    has(&html, "href=\"#fnref-x-2\"", "回链应指向第二个引用");
+    has(&html, "<p>note</p>", "脚注第一段应独立成段");
+    has(&html, "<p>para two ", "脚注续段落应成为第二段");
+}

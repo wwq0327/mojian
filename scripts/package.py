@@ -2,7 +2,7 @@
 """把 bazel-bin/src/mojian 打成可分发的发布产物（纯标准库）。
 
 用法：
-    python3 scripts/package.py [--version 0.1.0] [--skip-build]
+    python3 scripts/package.py [--version 0.1.1] [--skip-build]
 
 产物（默认输出到 dist/）：
     mojian_<version>_amd64.deb        Debian/Ubuntu 安装包
@@ -85,7 +85,7 @@ def detect_version(cli_version: str | None) -> str:
             return tag.lstrip("v")
     except Exception:
         pass
-    return "0.1.0"
+    return "0.1.1"
 
 
 def ensure_binary(skip_build: bool) -> Path:

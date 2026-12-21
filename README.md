@@ -8,6 +8,7 @@ Ubuntu 上的便携极简 Markdown 预览器。只做两件事：**预览**和**
 - 命令行打开：`mojian 文件.md`；也可以把 `.md` 拖进窗口
 - 打印：窗口里**右键**选“打印”，或按 `Ctrl+P`，走系统打印对话框
 - 窗口大小（X11 下还有位置）会自动记住
+- 打开的文件保存后自动刷新（含编辑器临时文件+原子替换的保存方式），无需重新打开
 - 当前实现用 **Rattle**（research preview 工具链）重写：C 薄壳只负责 GTK3 / WebKitGTK 窗口与系统对话框，渲染核心为纯 Rattle 并带 AnTT 形式化契约；不再使用 Rust、Tauri 2、comrak、serde 或前端 JavaScript
 
 > 只在 Ubuntu 26.04（GNOME / Wayland）上验证过，只支持 x86-64 Linux，不做跨平台适配。
@@ -39,7 +40,7 @@ cp user.bazelrc.example user.bazelrc
 
 | 文件 | 用法 |
 |---|---|
-| `mojian_<版本>_amd64.deb` | `sudo apt install ./mojian_0.1.0_amd64.deb`，安装后应用菜单里出现“墨见”；卸载：`sudo apt remove mojian` |
+| `mojian_<版本>_amd64.deb` | `sudo apt install ./mojian_0.1.1_amd64.deb`，安装后应用菜单里出现“墨见”；卸载：`sudo apt remove mojian` |
 | `mojian-linux-x86_64` | 单独的二进制：`chmod +x mojian-linux-x86_64 && cp mojian-linux-x86_64 ~/.local/bin/mojian` |
 | `SHA256SUMS` | 校验下载：`sha256sum -c SHA256SUMS` |
 
@@ -74,6 +75,8 @@ mojian                  # 空窗口，把 .md 拖进来
 
 打印：在窗口里**右键**，菜单里选“打印”；`Ctrl+P` 也一样。打印输出会隐藏提示条、背景纯白、表格与代码块不跨页断开。
 
+自动刷新：当前打开的文件被保存（包括先写临时文件再原子替换、保存删除后重建）后，预览会重新渲染。
+
 窗口大小和位置会自动记住：关闭时写进 `~/.config/mojian/window.json`，下次启动按上次的样子还原。位置这一项在 X11 会话下有效，Wayland 下由合成器决定位置，应用设了也不生效——所以 Wayland 上实际只会恢复大小。删掉这个文件就回到默认的 1000×800。
 
 ### 设为 .md 的默认打开程序
@@ -105,7 +108,8 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 ## 开发
 
 ```bash
-bazel test //core:mojian_core_test --nocache_test_results --test_output=summary   # 25 项测试
+bazel test //core:mojian_core_test --nocache_test_results --test_output=summary   # 37 项测试
+python3 scripts/check_fixtures.py     # 校验两份金样副本逐字节一致
 bazel build //core:mojian_core        # 核心库 + AnTT 证明检查
 bazel build //src:mojian              # 主程序（含 C 薄壳）
 bazel build //...                     # 全部目标
@@ -128,7 +132,7 @@ WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland MOJIAN_DEBUG=1 ./bazel-bin/src/moj
 ### 打包发布产物
 
 ```bash
-python3 scripts/package.py --version 0.1.0        # 产物在 dist/
+python3 scripts/package.py --version 0.1.1        # 产物在 dist/
 ```
 
 脚本会调用 `bazel build //src:mojian`，然后在 `dist/` 生成：
@@ -155,7 +159,8 @@ Rattle 是 research preview 工具链，未做安全审计；本项目把签名/
   - `inline`、`render`、`tests`、`fixture_data` 及 `doc`/`state` 仍标注 `#![dialect(Rust)]`（做类型/安全边界检查，但未转成可证纯 Rattle）；`doc::load` 等 IO 函数标 `#[unconfined]`。
   - C 薄壳（`platform/gtk_shim.c`）与 FFI 外壳 `//src:mojian` 使用 `proved = False`，不在证明范围内；未声明任何自定义 `axioms`。
   - Rattle 编译器、AnTT 检查器、标准库契约、GTK/WebKitGTK、glibc 与系统打印对话框属于信任边界。
-- **人工/自动验收边界**：Wayland 下自动冒烟只验证了打开 `examples/demo.md`、空参数提示页、不存在文件错误页的页面加载；打印对话框、右键菜单、`Ctrl+P`、拖拽打开、真实点击关闭后的状态保存尚未人工逐项验收。
+- **测试覆盖**：37 项测试 = 15 份 comrak 1.4.0 金样逐字节对照 + 30 项单元/审计回归/comrak 差分/确定性模糊测试（120 篇伪随机畸形 Markdown 的不变量检查）；金样副本一致性由 `scripts/check_fixtures.py` 校验。差分测试记录见 `docs/comrak差异清单.md`。
+- **人工/自动验收边界**：Wayland 下自动冒烟验证了打开 `examples/demo.md`、空参数提示页、不存在文件错误页的页面加载，以及文件保存后的自动刷新日志；打印对话框、右键菜单、`Ctrl+P`、拖拽打开、真实点击关闭后的状态保存见 `docs/验收清单.md`。
 
 ## 性能与依赖观测（M6 实测）
 
@@ -166,7 +171,6 @@ Rattle 是 research preview 工具链，未做安全审计；本项目把签名/
 ## 已知限制
 
 - 不做编辑、不显示源码、不做目录树、不做主题切换（固定 GitHub 浅色）
-- 文件改动后不会自动刷新，需要重新打开
 - 不打包字体，中文回落系统字体（Noto Sans CJK），观感与 GitHub 网页略有差异
 - 窗口里点链接没反应
 - Wayland 下窗口位置恢复不了（见“用法”）
@@ -176,6 +180,7 @@ Rattle 是 research preview 工具链，未做安全审计；本项目把签名/
 
 - [`docs/rattle-重构方案.md`](docs/rattle-重构方案.md)：从 Rust + Tauri 迁移到 Rattle 的架构方案、里程碑与未决项
 - [`docs/spike记录.md`](docs/spike记录.md)：M0–M6 实施与实测记录
+- [`docs/comrak差异清单.md`](docs/comrak差异清单.md)：与 comrak 1.4.0 的 62 组差分测试记录、已修差异与保留差异
 - [`docs/开发方案.md`](docs/开发方案.md)：最初 Rust + Tauri 版本的开发方案（历史存档，已被重构方案取代）
 
 ## 目录
@@ -196,11 +201,11 @@ mojian/
 ├── platform/                            # C 薄壳：gtk_shim.c/.h + BUILD.bazel
 ├── ui/shell.html, github-markdown.css   # 无 JS 模板与样式（github-markdown-css，MIT）
 ├── assets/icons/{icon.png,icon-512.png} # 桌面图标
-├── scripts/                             # embed_ui.py、package.py、set-default.sh、图标脚本
+├── scripts/                             # embed_ui.py、package.py、check_fixtures.py、set-default.sh、图标脚本
 ├── tools/render_cli/                    # 开发用渲染 CLI
 ├── tests/fixtures/{corpus,golden}/      # comrak 1.4.0 金样
 ├── examples/demo.md
-└── docs/{rattle-重构方案.md,spike记录.md,开发方案.md}
+└── docs/{rattle-重构方案.md,spike记录.md,comrak差异清单.md,开发方案.md}
 ```
 
 ## 参与与反馈

@@ -7,6 +7,7 @@ pub const EVENT_OPEN_PATH: i32 = 1;
 pub const EVENT_PRINT: i32 = 2;
 pub const EVENT_CLOSE: i32 = 3;
 pub const EVENT_TICK: i32 = 4;
+pub const EVENT_RELOAD: i32 = 5;
 
 pub const EVENT_PATH_CAP: usize = 4096;
 
@@ -75,6 +76,7 @@ unsafe extern "C" {
     safe fn shim_screen_geometry(index: i32, x: *mut f64, y: *mut f64, w: *mut f64, h: *mut f64) -> i32;
     safe fn shim_schedule_tick(ms: i32);
     safe fn shim_quit();
+    safe fn shim_watch_file(path: *const u8, len: usize);
 }
 
 pub fn init() -> bool {
@@ -151,4 +153,8 @@ pub fn schedule_tick(ms: i32) {
 
 pub fn quit() {
     shim_quit();
+}
+
+pub fn watch_file(path: &str) {
+    shim_watch_file(path.as_ptr(), path.len());
 }

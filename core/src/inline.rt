@@ -22,6 +22,7 @@ pub struct Ctx {
     pub footnotes: Vec<FootnoteDef>,
     pub footnote_numbers: Vec<usize>,
     pub footnote_order: Vec<usize>,
+    pub footnote_ref_counts: Vec<usize>,
 }
 
 impl Ctx {
@@ -32,6 +33,7 @@ impl Ctx {
             footnotes: Vec::new(),
             footnote_numbers: Vec::new(),
             footnote_order: Vec::new(),
+            footnote_ref_counts: Vec::new(),
         }
     }
 
@@ -72,6 +74,7 @@ impl Ctx {
         }
         self.footnotes.push(FootnoteDef { label: label.to_string(), text: text });
         self.footnote_numbers.push(0);
+        self.footnote_ref_counts.push(0);
     }
 
     /// 返回脚注引用的完整 HTML；未定义的脚注返回 None（按普通文字处理）。
@@ -95,10 +98,18 @@ impl Ctx {
         }
         let num = self.footnote_numbers[idx];
         let id = encode_path(label);
+        self.footnote_ref_counts[idx] += 1;
+        let ref_seq = self.footnote_ref_counts[idx];
+        let mut ref_id = String::from("fnref-");
+        ref_id.push_str(&id);
+        if ref_seq > 1 {
+            ref_id.push('-');
+            ref_id.push_str(&ref_seq.to_string());
+        }
         let mut out = String::from("<sup class=\"footnote-ref\"><a href=\"#fn-");
         out.push_str(&id);
-        out.push_str("\" id=\"fnref-");
-        out.push_str(&id);
+        out.push_str("\" id=\"");
+        out.push_str(&ref_id);
         out.push_str("\" data-footnote-ref>");
         out.push_str(&num.to_string());
         out.push_str("</a></sup>");
@@ -362,6 +373,16 @@ fn parse(text: &str, ctx: &mut Ctx) -> InlineDoc {
             while i + run < b.len() && b[i + run] == c {
                 run += 1;
             }
+            // GFM：删除线只支持 1 或 2 个波浪线，3 个及以上按普通文字处理
+            if c == b'~' && run > 2 {
+                let mut k = 0;
+                while k < run {
+                    buf.push(c);
+                    k += 1;
+                }
+                i += run;
+                continue;
+            }
             let prev_info = if i > 0 { Some(decode_prev(b, i)) } else { None };
             let next_info = if i + run < b.len() { Some(decode_next(b, i + run)) } else { None };
             let prev_none = match prev_info { None => true, Some(_) => false };
@@ -413,6 +434,22 @@ fn parse(text: &str, ctx: &mut Ctx) -> InlineDoc {
             };
             if prev_ok {
                 if let Some((link_html, end)) = try_bare_autolink(b, i) {
+                    flush_text(&mut nodes, &mut buf);
+                    nodes.push(Node::Raw(link_html));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        // GFM 裸邮箱自动链接：只在词首尝试，避免长词上重复扫描
+        if is_email_local_byte(c) {
+            let prev_ok = match prev_byte(b, i) {
+                None => true,
+                Some(p) => !is_email_local_byte(p) && p != b'@',
+            };
+            if prev_ok {
+                if let Some((link_html, end)) = try_bare_email(b, i) {
                     flush_text(&mut nodes, &mut buf);
                     nodes.push(Node::Raw(link_html));
                     i = end;
@@ -665,7 +702,10 @@ fn decode_entity(b: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
         if i >= b.len() || count == 0 || i - digits_start > 10 {
             return None;
         }
-        let ch = char_from_u32(value)?;
+        let ch = match char_from_u32(value) {
+            Some(ch) => ch,
+            None => '\u{FFFD}',
+        };
         let mut s = String::new();
         s.push(ch);
         return Some((s.as_bytes().to_vec(), i + 1));
@@ -1267,6 +1307,53 @@ fn plain_alt(label: &str) -> String {
 }
 
 // ---------- GFM 裸链接自动链接 ----------
+
+fn is_email_local_byte(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
+        || c == b'.' || c == b'_' || c == b'+' || c == b'-'
+}
+
+fn is_email_domain_byte(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
+        || c == b'.' || c == b'-'
+}
+
+fn try_bare_email(b: &[u8], start: usize) -> Option<(String, usize)> {
+    let mut i = start;
+    while i < b.len() && is_email_local_byte(b[i]) {
+        i += 1;
+    }
+    if i == start || i >= b.len() || b[i] != b'@' {
+        return None;
+    }
+    if b[i - 1] == b'.' {
+        return None;
+    }
+    let at = i;
+    i += 1;
+    let dom_start = i;
+    while i < b.len() && is_email_domain_byte(b[i]) {
+        i += 1;
+    }
+    let mut end = i;
+    while end > dom_start && (b[end - 1] == b'.' || b[end - 1] == b'-') {
+        end -= 1;
+    }
+    if end <= dom_start || end <= at + 1 {
+        return None;
+    }
+    let domain = slice_str(b, dom_start, end);
+    if !domain.contains('.') || domain.starts_with('.') || domain.starts_with('-') || domain.contains("..") {
+        return None;
+    }
+    let addr = slice_str(b, start, end);
+    let mut out = String::from("<a href=\"mailto:");
+    out.push_str(&html::escape_href(addr));
+    out.push_str("\">");
+    out.push_str(&html::escape_text(addr));
+    out.push_str("</a>");
+    Some((out, end))
+}
 
 fn try_bare_autolink(b: &[u8], start: usize) -> Option<(String, usize)> {
     let rest = slice_str(b, start, b.len());

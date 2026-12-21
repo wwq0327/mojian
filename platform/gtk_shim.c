@@ -27,6 +27,11 @@ static int allow_next_navigation = 0;
 static double normal_w = 0.0, normal_h = 0.0, normal_x = 0.0, normal_y = 0.0;
 static int has_normal_pos = 0;
 
+/* 当前文档的目录监视器：只监听打开的那一个文件，文件保存/原子替换/删除时入队 RELOAD。 */
+static GFileMonitor *watch_monitor = NULL;
+static char *watch_path = NULL;
+static guint reload_timer = 0;
+
 static MojEvent queue[QUEUE_CAP];
 static int q_head = 0;
 static int q_tail = 0;
@@ -110,6 +115,7 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer use
 
 static void on_print_activate(GtkMenuItem *item, gpointer user_data) {
     (void)item; (void)user_data;
+    if (debug_enabled()) fprintf(stderr, "[shim] menu print activate\n");
     push_event(MOJ_EVENT_PRINT, NULL);
 }
 
@@ -125,6 +131,7 @@ static void ensure_print_menu(void) {
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                 GdkEvent *event, WebKitHitTestResult *hit, gpointer user_data) {
     (void)view; (void)menu; (void)hit; (void)user_data;
+    if (debug_enabled()) fprintf(stderr, "[shim] context-menu signal\n");
     ensure_print_menu();
     gtk_menu_popup_at_pointer(GTK_MENU(print_menu), event);
     return TRUE; /* 不要 WebKit 默认菜单 */
@@ -229,6 +236,97 @@ static void disable_webview_drag_handling(void) {
 
 /* ---------- 对外接口 ---------- */
 
+/* ---------- 当前文件监视 ---------- */
+
+static gboolean on_reload_timeout(gpointer user_data) {
+    (void)user_data;
+    reload_timer = 0;
+    push_event(MOJ_EVENT_RELOAD, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_reload(void) {
+    /* 编辑器一次保存常触发多个事件，80ms 去抖合并成一次重新加载 */
+    if (reload_timer != 0) g_source_remove(reload_timer);
+    reload_timer = g_timeout_add(80, on_reload_timeout, NULL);
+}
+
+static void cancel_reload_timer(void) {
+    if (reload_timer != 0) {
+        g_source_remove(reload_timer);
+        reload_timer = 0;
+    }
+}
+
+static void on_watched_file_event(GFileMonitor *monitor, GFile *file, GFile *other,
+                                  GFileMonitorEvent event_type, gpointer user_data) {
+    (void)monitor; (void)user_data;
+    if (watch_path == NULL) return;
+    if (event_type != G_FILE_MONITOR_EVENT_CHANGED &&
+        event_type != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT &&
+        event_type != G_FILE_MONITOR_EVENT_CREATED &&
+        event_type != G_FILE_MONITOR_EVENT_DELETED &&
+        event_type != G_FILE_MONITOR_EVENT_MOVED_IN &&
+        event_type != G_FILE_MONITOR_EVENT_MOVED_OUT &&
+        event_type != G_FILE_MONITOR_EVENT_RENAMED) {
+        return;
+    }
+    int hit = 0;
+    if (file != NULL) {
+        gchar *p = g_file_get_path(file);
+        if (p != NULL) {
+            if (strcmp(p, watch_path) == 0) hit = 1;
+            g_free(p);
+        }
+    }
+    if (!hit && other != NULL) {
+        gchar *p = g_file_get_path(other);
+        if (p != NULL) {
+            if (strcmp(p, watch_path) == 0) hit = 1;
+            g_free(p);
+        }
+    }
+    if (hit) {
+        if (debug_enabled()) fprintf(stderr, "[shim] watched file event=%d\n", (int)event_type);
+        schedule_reload();
+    }
+}
+
+static void clear_watcher(void) {
+    cancel_reload_timer();
+    if (watch_monitor != NULL) {
+        g_file_monitor_cancel(watch_monitor);
+        g_object_unref(watch_monitor);
+        watch_monitor = NULL;
+    }
+    g_free(watch_path);
+    watch_path = NULL;
+}
+
+void shim_watch_file(const char *path, size_t len) {
+    clear_watcher();
+    if (path == NULL || len == 0) return;
+    char *target = g_strndup(path, len);
+    GFile *file = g_file_new_for_path(target);
+    GFile *parent = g_file_get_parent(file);
+    if (parent != NULL) {
+        GError *error = NULL;
+        GFileMonitor *mon = g_file_monitor_directory(parent, G_FILE_MONITOR_WATCH_MOVES, NULL, &error);
+        if (mon != NULL) {
+            watch_path = target;
+            target = NULL;
+            watch_monitor = mon;
+            g_signal_connect(mon, "changed", G_CALLBACK(on_watched_file_event), NULL);
+            if (debug_enabled()) fprintf(stderr, "[shim] watching %s\n", watch_path);
+        } else {
+            if (error != NULL) g_error_free(error);
+        }
+        g_object_unref(parent);
+    }
+    g_object_unref(file);
+    g_free(target);
+}
+
 int32_t shim_init(void) {
     if (gtk_ready) return 0;
     if (!gtk_init_check(NULL, NULL)) {
@@ -314,6 +412,7 @@ void shim_load_html(const char *html, size_t html_len, const char *base_uri, siz
 
 void shim_print_dialog(void) {
     if (webview == NULL) return;
+    if (debug_enabled()) fprintf(stderr, "[shim] print dialog\n");
     WebKitPrintOperation *op = webkit_print_operation_new(WEBKIT_WEB_VIEW(webview));
     webkit_print_operation_run_dialog(op, window != NULL ? GTK_WINDOW(window) : NULL);
     g_object_unref(op);

@@ -287,8 +287,13 @@ pub fn run(initial: Option<String>) {
         plan.y,
         plan.maximized,
     );
+    let mut current_path: Option<String> = None;
     match initial {
-        Some(path) => open_doc(&path),
+        Some(path) => {
+            open_doc(&path);
+            platform::watch_file(&path);
+            current_path = Some(path);
+        }
         None => {
             platform::set_title("墨见");
             platform::load_html(&page::hint_page(), "file:///");
@@ -303,12 +308,21 @@ pub fn run(initial: Option<String>) {
         }
         match ev.tag {
             platform::EVENT_OPEN_PATH => match platform::event_path(&ev) {
-                Some(path) => open_doc(&path),
+                Some(path) => {
+                    open_doc(&path);
+                    platform::watch_file(&path);
+                    current_path = Some(path);
+                }
+                None => {}
+            },
+            platform::EVENT_RELOAD => match &current_path {
+                Some(path) => open_doc(path),
                 None => {}
             },
             platform::EVENT_PRINT => platform::print_dialog(),
             platform::EVENT_CLOSE => {
                 save_on_close(plan.state, delta_w, delta_h);
+                platform::watch_file("");
                 platform::quit();
                 break;
             }

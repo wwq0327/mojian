@@ -1227,13 +1227,34 @@ fn parse_blocks(lines: &[String], ctx: &mut Ctx, depth: usize) -> Vec<Block> {
             if let Some(used) = parse_definition(line, ctx) {
                 i += used;
                 if starts_footnote_def(line) {
-                    // 脚注定义可带缩进 >= 4 的续行
+                    // 脚注定义可带缩进 >= 4 的续行；空行后再缩进 4 格起新段落
                     let mut j = i;
                     let mut extra = String::new();
-                    while j < lines.len() && !is_blank(&lines[j]) && leading_spaces(&lines[j]) >= 4 {
-                        extra.push('\n');
-                        extra.push_str(&strip_n_spaces(&lines[j], 4));
-                        j += 1;
+                    let mut para_break = false;
+                    loop {
+                        if j >= lines.len() {
+                            break;
+                        }
+                        if is_blank(&lines[j]) {
+                            if j + 1 < lines.len() && leading_spaces(&lines[j + 1]) >= 4 {
+                                para_break = true;
+                                j += 1;
+                                continue;
+                            }
+                            break;
+                        }
+                        if leading_spaces(&lines[j]) >= 4 {
+                            if para_break {
+                                extra.push_str("\n\n");
+                                para_break = false;
+                            } else {
+                                extra.push('\n');
+                            }
+                            extra.push_str(&strip_n_spaces(&lines[j], 4));
+                            j += 1;
+                            continue;
+                        }
+                        break;
                     }
                     if extra.len() > 0 {
                         merge_last_footnote(ctx, &extra);
@@ -1546,6 +1567,27 @@ fn render_table(aligns: &[u8], header: &[String], rows: &[Vec<String>], ctx: &mu
     out.push_str("</table>\n");
 }
 
+fn split_footnote_paragraphs(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let mut parts: Vec<String> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == b'\n' && b[i + 1] == b'\n' {
+            parts.push(slice_str(text, start, i).to_string());
+            i += 2;
+            while i < b.len() && b[i] == b'\n' {
+                i += 1;
+            }
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    parts.push(slice_str(text, start, b.len()).to_string());
+    parts
+}
+
 fn render_footnotes(ctx: &mut Ctx, out: &mut String) {
     if ctx.footnote_order.len() == 0 {
         return;
@@ -1560,15 +1602,48 @@ fn render_footnotes(ctx: &mut Ctx, out: &mut String) {
         let id = url::encode_path(&label);
         out.push_str("<li id=\"fn-");
         out.push_str(&id);
-        out.push_str("\">\n<p>");
-        out.push_str(&render_inline(&text, ctx));
-        out.push_str(" <a href=\"#fnref-");
-        out.push_str(&id);
-        out.push_str("\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"");
-        out.push_str(&num.to_string());
-        out.push_str("\" aria-label=\"Back to reference ");
-        out.push_str(&num.to_string());
-        out.push_str("\">↩</a></p>\n</li>\n");
+        out.push_str("\">\n");
+        let paras = split_footnote_paragraphs(&text);
+        let mut p_idx = 0;
+        while p_idx < paras.len() {
+            out.push_str("<p>");
+            out.push_str(&render_inline(&paras[p_idx], ctx));
+            if p_idx + 1 == paras.len() {
+                let ref_total = ctx.footnote_ref_counts[idx];
+                let mut ref_seq = 1;
+                while ref_seq <= ref_total {
+                    out.push_str(" <a href=\"#fnref-");
+                    out.push_str(&id);
+                    if ref_seq > 1 {
+                        out.push('-');
+                        out.push_str(&ref_seq.to_string());
+                    }
+                    let attr_idx = if ref_seq == 1 {
+                        num.to_string()
+                    } else {
+                        let mut s_idx = num.to_string();
+                        s_idx.push('-');
+                        s_idx.push_str(&ref_seq.to_string());
+                        s_idx
+                    };
+                    out.push_str("\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"");
+                    out.push_str(&attr_idx);
+                    out.push_str("\" aria-label=\"Back to reference ");
+                    out.push_str(&attr_idx);
+                    out.push_str("\">↩");
+                    if ref_seq > 1 {
+                        out.push_str("<sup class=\"footnote-ref\">");
+                        out.push_str(&ref_seq.to_string());
+                        out.push_str("</sup>");
+                    }
+                    out.push_str("</a>");
+                    ref_seq += 1;
+                }
+            }
+            out.push_str("</p>\n");
+            p_idx += 1;
+        }
+        out.push_str("</li>\n");
         i += 1;
     }
     out.push_str("</ol>\n</section>\n");
