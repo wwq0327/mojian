@@ -1,0 +1,11 @@
+# 本机专属 Bazel 配置样例：复制为 user.bazelrc（已被 .gitignore 忽略）后按需修改。
+#
+# 1) Rattle 源码检出不在默认的 ../rattle/rattle 时，用 --override_module 指定绝对路径：
+build --override_module=rattle=/path/to/rattle
+#
+# 2) 可选：Bazel 下载走代理配置文件（rewrite 规则，见 Bazel downloader 文档）
+# build --downloader_config=/path/to/downloader.cfg
+#
+# 3) 可选：复用本地仓库缓存与分发包目录，加快首次构建
+# build --repository_cache=/path/to/bazel-cache/repos/v1
+# build --distdir=/path/to/distdir

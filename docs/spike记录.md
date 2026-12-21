@@ -2,7 +2,7 @@
 
 ## M0：工具链与 GTK/WebKit 薄壳
 
-- Bazel 9.3.1 + 本机 Rattle（`/home/walt/Projects/rattle/rattle`，`local_path_override`）。
+- Bazel 9.3.1 + 本地 Rattle 检出（`local_path_override`，本机可用 `user.bazelrc` 的 `--override_module` 覆盖路径）。
 - GTK3/WebKitGTK 头文件用 `genrule` 调 `gcc $(pkg-config --cflags)` 编译成 `libgtk_shim.a`，再由 `cc_import` + `cc_library` 链接。
 - Wayland（`WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland`）下验证：
   - 窗口 `1000×800` 读回一致，`gtk_window_resize(900,700)` 读回 `900×700`，**不需要** Tauri 时代的装饰差值补偿（`delta_*` 字段仍保留兼容旧配置，实测为 0）。

@@ -1,16 +1,18 @@
 # 墨见（mojian）
 
-Ubuntu 上的便携极简 Markdown 预览器。只做两件事：**预览**和**打印**。GitHub 风格，界面上不出现源码。
+<img src="assets/icons/icon.png" width="96" alt="墨见图标" align="right">
 
-- 单个可执行文件，页面模板与样式内嵌，拷到 `~/.local/bin` 就能用
+Ubuntu 上的便携极简 Markdown 预览器。只做两件事：**预览**和**打印**。GitHub 风格渲染，界面上不出现源码。
+
+- 单个可执行文件（约 4.5 MB），页面模板与样式内嵌，拷到 `~/.local/bin` 就能用
 - 命令行打开：`mojian 文件.md`；也可以把 `.md` 拖进窗口
 - 打印：窗口里**右键**选“打印”，或按 `Ctrl+P`，走系统打印对话框
+- 窗口大小（X11 下还有位置）会自动记住
+- 当前实现用 **Rattle**（research preview 工具链）重写：C 薄壳只负责 GTK3 / WebKitGTK 窗口与系统对话框，渲染核心为纯 Rattle 并带 AnTT 形式化契约；不再使用 Rust、Tauri 2、comrak、serde 或前端 JavaScript
 
-当前版本用 **Rattle** 重写，C 薄壳只负责 GTK3 / WebKitGTK 窗口与系统对话框；不再使用 Rust、Tauri 2、comrak、serde 或前端 JavaScript。
+> 只在 Ubuntu 26.04（GNOME / Wayland）上验证过，只支持 x86-64 Linux，不做跨平台适配。
 
-## 依赖
-
-只在 Ubuntu 26.04（GNOME / Wayland）上验证过，不做跨平台适配。
+## 环境要求
 
 ```bash
 sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
@@ -18,8 +20,18 @@ sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
 ```
 
 - **Bazel 9.3.1**
-- 本机 Rattle 仓库：默认路径 `/home/walt/Projects/rattle/rattle`，写在 `MODULE.bazel` 的 `local_path_override(module_name = "rattle", path = ...)`；换机器时改这一行。
-- Rattle 编译器由 Bazel 从该仓库构建（`@rattle//bazel:rules.bzl`）。
+- **Rattle 本地检出**：Rattle 是 research preview 工具链，本仓库不包含它，需要自行准备一份源码检出（其中含 `@rattle//bazel:rules.bzl`）。Rattle 编译器由 Bazel 从该仓库构建。
+
+### 配置 Rattle 路径
+
+`MODULE.bazel` 里用 `local_path_override` 指定 Rattle 检出位置，默认是与本仓库同级的 `../rattle/rattle`（即两个目录并排放）。放在别处时，不要改 `MODULE.bazel`，在本机新建一个**不入库**的 `user.bazelrc` 覆盖即可：
+
+```bash
+cp user.bazelrc.example user.bazelrc
+# 按实际路径编辑 user.bazelrc 中的 --override_module=rattle=...
+```
+
+需要代理或本地缓存时，也可以把 `--downloader_config`、`--repository_cache`、`--distdir` 等写进 `user.bazelrc`，示例见 `user.bazelrc.example`。
 
 ## 构建
 
@@ -46,7 +58,7 @@ mojian                  # 空窗口，把 .md 拖进来
 
 窗口大小和位置会自动记住：关闭时写进 `~/.config/mojian/window.json`，下次启动按上次的样子还原。位置这一项在 X11 会话下有效，Wayland 下由合成器决定位置，应用设了也不生效——所以 Wayland 上实际只会恢复大小。删掉这个文件就回到默认的 1000×800。
 
-## 设为 .md 的默认打开程序
+### 设为 .md 的默认打开程序
 
 ```bash
 ./scripts/set-default.sh
@@ -54,7 +66,7 @@ mojian                  # 空窗口，把 .md 拖进来
 
 脚本只写用户目录（不需要 root），做三件事：装图标、写 `~/.local/share/applications/mojian.desktop`、把 `text/markdown` 和 `text/x-markdown` 的默认程序设成墨见。重复执行安全。
 
-撤销默认（换回别的程序）：
+撤销默认（换回别的程序，示例为 Obsidian）：
 
 ```bash
 xdg-mime default md.obsidian.Obsidian.desktop text/markdown
@@ -64,7 +76,7 @@ xdg-mime default md.obsidian.Obsidian.desktop text/markdown
 
 - GFM 扩展：表格、删除线、任务列表、自动链接、脚注
 - 不生成标题锚点
-- **原始 HTML 整段丢弃**（comrak 默认行为）。`<script>`、`<iframe>` 不会执行；`<br>`、内联 `<img>` 这类写法也不会显示，需要改用 Markdown 语法
+- **原始 HTML 整段丢弃**（沿用 comrak 默认行为）。`<script>`、`<iframe>` 不会执行；`<br>`、内联 `<img>` 这类写法也不会显示，需要改用 Markdown 语法
 - 危险链接（`javascript:` 等）被过滤
 - **本地图片可显示**：相对路径和根路径会按 Markdown 文件所在目录改写成 `file://` 绝对地址，路径里的空格和中文会做百分号编码
 - 链接可以显示但不可点击（点击不会把窗口导航走）
@@ -81,11 +93,11 @@ bazel build //...                     # 全部目标
 bazel run //tools/render_cli -- 文件.md   # 开发用：把渲染 HTML 打到标准输出
 ```
 
-换图标（裁切缩放透明底原图）：
+换图标（裁切缩放透明底原图）、改了 `ui/shell.html` 后重新内嵌资源：
 
 ```bash
 python3 scripts/install_icon.py 原图.png
-python3 scripts/embed_ui.py         # 改了 ui/shell.html 后生成 src/ui_assets.rt
+python3 scripts/embed_ui.py         # 生成 src/ui_assets.rt
 ```
 
 调试运行：
@@ -125,12 +137,20 @@ Rattle 是 research preview 工具链，未做安全审计；本项目把签名/
 - 不打包字体，中文回落系统字体（Noto Sans CJK），观感与 GitHub 网页略有差异
 - 窗口里点链接没反应
 - Wayland 下窗口位置恢复不了（见“用法”）
+- 打印对话框、右键菜单、拖拽打开等交互目前依赖人工验收（见“验证边界”）
+
+## 文档
+
+- [`docs/rattle-重构方案.md`](docs/rattle-重构方案.md)：从 Rust + Tauri 迁移到 Rattle 的架构方案、里程碑与未决项
+- [`docs/spike记录.md`](docs/spike记录.md)：M0–M6 实施与实测记录
+- [`docs/开发方案.md`](docs/开发方案.md)：最初 Rust + Tauri 版本的开发方案（历史存档，已被重构方案取代）
 
 ## 目录
 
 ```
 mojian/
 ├── MODULE.bazel / .bazelrc              # Bazel 模块与 Rattle 本地 override
+├── user.bazelrc.example                 # 本机配置样例（复制为 user.bazelrc，不入库）
 ├── core/                                # mojian_core：纯逻辑核心
 │   ├── src/{lib,html,url,inline,render,doc,state,tests,fixture_data}.rt
 │   ├── specs/Lib.antt                   # AnTT 规约
@@ -150,6 +170,12 @@ mojian/
 └── docs/{rattle-重构方案.md,spike记录.md,开发方案.md}
 ```
 
-## 第三方代码
+## 参与与反馈
 
-`ui/github-markdown.css` 来自 [github-markdown-css](https://github.com/sindresorhus/github-markdown-css)，MIT 许可，许可文本见 `ui/LICENSE-github-markdown-css`。
+欢迎提 Issue 反馈问题或提 Pull Request 改进。提交前建议先跑一遍 `bazel test //core:mojian_core_test` 与 `bazel build //...`，并保持渲染口径与金样一致。
+
+## 许可
+
+本项目以 [MIT 许可证](LICENSE) 发布。
+
+第三方代码：`ui/github-markdown.css` 来自 [github-markdown-css](https://github.com/sindresorhus/github-markdown-css)，MIT 许可，许可文本见 `ui/LICENSE-github-markdown-css`。

@@ -46,7 +46,7 @@
 | 项 | 事实 |
 |---|---|
 | 平台 | Ubuntu 26.04.1，GNOME / Wayland（与项目原目标一致） |
-| Rattle 编译器 | `/home/walt/Projects/rattle/rattle/build/rattle` 已构建；`rattle --help` 可用；Bazel 9.3.1，缓存约 9.4 GB |
+| Rattle 编译器 | 本地 Rattle 检出中 `build/rattle` 已构建；`rattle --help` 可用；Bazel 9.3.1，缓存约 9.4 GB |
 | Rattle 语言能力 | 类 Rust 语法；`#![dialect(Rust)]` 免契约方言，也可与纯 Rattle 模块混用；`std` 有 `fs`、`env::args`、`thread`、`path`、`ffi`、`f64` 解析/格式化、`include_str!` |
 | FFI | `extern "C"` 支持数字、指针、`#[repr(C)]` 结构体、`&str -> String`、导出 `extern "C" fn`；C 通过 `cc_deps` 编进 image，再由 Rattle 链接成单文件；调用方需给 `axioms` 或 `proved = False` |
 | 证明体系 | 纯 Rattle：`requires/ensures` + `specs/` + `proofs/`（AnTT），`#[test]` 随构建验证；`#[total]` 证不 panic 且终止 |
@@ -288,7 +288,7 @@ mojian/
 | R1 | CommonMark/GFM 边角太多，纯 Rattle 渲染器难以逐字节追平 comrak | 预览观感回退 | 接受的口径由金样语料显式定义；列表/强调等算法按规范实现并用规范示例测；若某类边角反复卡住，再与你确认是否对渲染器单独降级到方案 C |
 | R2 | Rattle 是 research preview，未审计、不维护，存在已知漏洞与证明生成器缺陷 | 工具链不可靠 | 钉死本机这一份 checkout 与 commit；核心逻辑保持纯函数、可单测；不把它用在不可信输入之外的生产场景，README 如实声明 |
 | R3 | FFI 与 verdict 的冲突 | 顶层无法无条件 proved | C 壳只入队不回调 Rattle；核心库单独验证；顶层用 `axioms` 列出 C 壳公理并公开清单 |
-| R4 | Bazel 首次构建慢、依赖本机 `/home/walt/Projects/rattle` 与 9.4G 缓存 | 环境迁移即卡住 | M0 先量耗时；README 写清 Rattle 仓库路径与 override 写法；保留构建脚本与产物副本 |
+| R4 | Bazel 首次构建慢、依赖本地 Rattle 检出与 9.4G 缓存 | 环境迁移即卡住 | M0 先量耗时；README 写清 Rattle 仓库路径与 override 写法；保留构建脚本与产物副本 |
 | R5 | 无截图/桌面自动化，打印对话框、分页、Wayland 行为只能人工看 | 盲区 | 沿用原方案做法：spike 先行，人工验收清单化，不声称自动验证 |
 | R6 | GTK 尺寸口径仍有偏差或 Wayland 位置限制 | 窗口还原回归 | M0 实测；必要时保留 delta 实测逻辑；Wayland 限制照旧写进 README |
 | R7 | 二进制体积超过原 ≤10 MB 目标（image 会带 Rust std；动态链接 WebKit/GTK 不变） | DoD 指标落空 | M0 实测后给出新预算（预计 10–20 MB 量级），与原版对比记录；不靠 strip 破坏链接（Rattle 要求 strip image） |

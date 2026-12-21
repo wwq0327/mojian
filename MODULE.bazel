@@ -2,9 +2,11 @@
 module(name = "mojian")
 
 bazel_dep(name = "rattle")
+# Rattle 需自备本地检出：默认取与本仓库同级的 ../rattle/rattle。
+# 放在别处时，可在未入库的 user.bazelrc 里用 --override_module 覆盖（见 README）。
 local_path_override(
     module_name = "rattle",
-    path = "/home/walt/Projects/rattle/rattle",
+    path = "../rattle/rattle",
 )
 
 # 以下与 Rattle 仓库 MODULE.bazel 的 Rust 工具链配置保持一致（链接 image 要用）。
