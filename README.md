@@ -33,6 +33,24 @@ cp user.bazelrc.example user.bazelrc
 
 需要代理或本地缓存时，也可以把 `--downloader_config`、`--repository_cache`、`--distdir` 等写进 `user.bazelrc`，示例见 `user.bazelrc.example`。
 
+## 下载安装
+
+发布产物见 [GitHub Releases](https://github.com/wwq0327/mojian/releases)（仅 x86-64 / amd64，Ubuntu 26.04 验证）：
+
+| 文件 | 用法 |
+|---|---|
+| `mojian_<版本>_amd64.deb` | `sudo apt install ./mojian_0.1.0_amd64.deb`，安装后应用菜单里出现“墨见”；卸载：`sudo apt remove mojian` |
+| `mojian-linux-x86_64` | 单独的二进制：`chmod +x mojian-linux-x86_64 && cp mojian-linux-x86_64 ~/.local/bin/mojian` |
+| `SHA256SUMS` | 校验下载：`sha256sum -c SHA256SUMS` |
+
+用 deb 安装后，设为 `.md` 默认程序：
+
+```bash
+xdg-mime default mojian.desktop text/markdown text/x-markdown
+```
+
+从源码构建见下一节。
+
 ## 构建
 
 ```bash
@@ -106,6 +124,20 @@ python3 scripts/embed_ui.py         # 生成 src/ui_assets.rt
 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland MOJIAN_DEBUG=1 ./bazel-bin/src/mojian examples/demo.md
 ```
 
+### 打包发布产物
+
+```bash
+python3 scripts/package.py --version 0.1.0        # 产物在 dist/
+```
+
+脚本会调用 `bazel build //src:mojian`，然后在 `dist/` 生成：
+
+- `mojian_<版本>_amd64.deb`：含 `/usr/bin/mojian`、桌面文件与 128/512 图标，声明 GTK3 / WebKitGTK 依赖
+- `mojian-linux-x86_64`：单独的发布二进制
+- `SHA256SUMS`：上面两个文件的 SHA-256 校验和
+
+追加 `--skip-build` 可复用已有 `bazel-bin/src/mojian`；版本号默认取最近的 git tag。
+
 ### 验证边界与已知证明缺口（如实声明）
 
 Rattle 是 research preview 工具链，未做安全审计；本项目把签名/验证边界写清楚，不假装全部已证明：
@@ -163,7 +195,7 @@ mojian/
 ├── platform/                            # C 薄壳：gtk_shim.c/.h + BUILD.bazel
 ├── ui/shell.html, github-markdown.css   # 无 JS 模板与样式（github-markdown-css，MIT）
 ├── assets/icons/{icon.png,icon-512.png} # 桌面图标
-├── scripts/                             # embed_ui.py、set-default.sh、图标脚本
+├── scripts/                             # embed_ui.py、package.py、set-default.sh、图标脚本
 ├── tools/render_cli/                    # 开发用渲染 CLI
 ├── tests/fixtures/{corpus,golden}/      # comrak 1.4.0 金样
 ├── examples/demo.md
